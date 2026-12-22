@@ -21,8 +21,6 @@ class ChestPneumoniaClassifier:
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.model = None
         self.is_ready = False
-        self.gradients = None
-        self.activations = None
         
         # 定义标准的 PyTorch 预处理张量转换
         self.transform = transforms.Compose([
@@ -53,30 +51,11 @@ class ChestPneumoniaClassifier:
             self.model.to(self.device)
             self.model.eval()
             
-            # 注册 Grad-CAM 钩子
-            self._register_hooks()
-            
             self.is_ready = True
             medical_log("✅ PyTorch ResNet18 医学影像核心权重加载成功！", "info")
         except Exception as e:
             medical_log(f"❌ 权重文件加载失败: {e}", "error")
             self.is_ready = False
-
-    def _register_hooks(self):
-        """注册 Grad-CAM 所需的钩子函数"""
-        # 获取 ResNet18 的最后一个卷积层 (layer4)
-        target_layer = self.model.layer4[-1]
-        
-        # 前向钩子：保存特征图
-        def forward_hook(module, input, output):
-            self.activations = output.detach()
-        
-        # 反向钩子：保存梯度
-        def backward_hook(module, grad_input, grad_output):
-            self.gradients = grad_output[0].detach()
-        
-        target_layer.register_forward_hook(forward_hook)
-        target_layer.register_backward_hook(backward_hook)
 
     def predict_pneumonia_score(self, preprocessed_img_array) -> float:
         """输入预处理后的 numpy 数组，返回肺炎的概率百分比"""
@@ -88,20 +67,10 @@ class ChestPneumoniaClassifier:
             pil_img = Image.fromarray((preprocessed_img_array * 255).astype('uint8'))
             tensor_img = self.transform(pil_img).unsqueeze(0).to(self.device)
             
-            # 2. 神经网络前向推理（需要保留梯度用于 Grad-CAM）
-            tensor_img.requires_grad_(True)
-            
-            # 清除之前的梯度
-            if self.gradients is not None:
-                self.gradients = None
-            if self.activations is not None:
-                self.activations = None
-            
-            # 前向传播
-            outputs = self.model(tensor_img)
-            probabilities = torch.softmax(outputs, dim=1)
-            pneumonia_prob = probabilities[0][1].item()
-            
+            with torch.no_grad():
+                outputs = self.model(tensor_img)
+                pneumonia_prob = torch.softmax(outputs, dim=1)[0, 1].item()
+
             real_score = round(pneumonia_prob * 100.0, 2)
             medical_log(f"[PyTorch真实推理] 核心模型计算肺炎概率: {real_score}%", "info")
             return real_score
@@ -111,75 +80,29 @@ class ChestPneumoniaClassifier:
             raise RuntimeError(f"推理失败: {e}")
 
     def generate_heatmap(self, preprocessed_img_array, target_class=1) -> np.ndarray:
-        """
-        生成 Grad-CAM 热力图
-        
-        Args:
-            preprocessed_img_array: 预处理后的图片数组
-            target_class: 目标类别 (0=正常, 1=肺炎)
-        
-        Returns:
-            heatmap: 归一化的热力图 (0~1)
-        """
+        """Calculate the positive Grad-CAM response for the requested class."""
         if not self.is_ready:
-            raise RuntimeError("模型未加载，请确保 models/pneumonia_resnet18.pth 存在且有效")
-        
+            raise RuntimeError("ResNet18 模型未加载")
+        features = []
+        hook = self.model.layer4[-1].register_forward_hook(lambda _module, _inputs, output: features.append(output))
         try:
-            # 转换图片
-            pil_img = Image.fromarray((preprocessed_img_array * 255).astype('uint8'))
-            tensor_img = self.transform(pil_img).unsqueeze(0).to(self.device)
-            tensor_img.requires_grad_(True)
-            
-            # 清除之前的梯度
-            if self.gradients is not None:
-                self.gradients = None
-            if self.activations is not None:
-                self.activations = None
-            
-            # 前向传播
-            outputs = self.model(tensor_img)
-            
-            # 计算目标类别的梯度
-            self.model.zero_grad()
-            class_score = outputs[0][target_class]
-            class_score.backward()
-            
-            # 获取梯度权重
-            gradients = self.gradients  # [batch, channels, h, w]
-            activations = self.activations  # [batch, channels, h, w]
-            
-            if gradients is None or activations is None:
-                raise RuntimeError("Grad-CAM 钩子未捕获到梯度或激活值")
-            
-            # 计算每个通道的权重（全局平均池化）
-            pooled_gradients = torch.mean(gradients, dim=[0, 2, 3])
-            
-            # 加权特征图
-            for i in range(pooled_gradients.size(0)):
-                activations[0, i, :, :] *= pooled_gradients[i]
-            
-            # 生成热力图
-            heatmap = torch.mean(activations, dim=1).squeeze().cpu().numpy()
-            heatmap = np.maximum(heatmap, 0)
-            
-            # 归一化到 0-1
-            if heatmap.max() - heatmap.min() > 0:
-                heatmap = (heatmap - heatmap.min()) / (heatmap.max() - heatmap.min() + 1e-8)
-            else:
-                heatmap = np.zeros_like(heatmap)
-            
-            # 在 generate_heatmap 方法末尾，return 之前加
-            medical_log(f"[Grad-CAM] 热力图统计: max={heatmap.max():.4f}, min={heatmap.min():.4f}, mean={heatmap.mean():.4f}", "info")
-            medical_log(f"[Grad-CAM] 热力图左上角 5x5: {heatmap[:5, :5]}", "info")
-            medical_log(f"[Grad-CAM] 热力图中心 5x5: {heatmap[110:115, 110:115]}", "info")
-
-            return heatmap
-            
-        except Exception as e:
-            medical_log(f"❌ Grad-CAM 生成失败: {e}", "error")
-            # 返回空白热力图
-            h, w = preprocessed_img_array.shape[:2]
-            return np.zeros((h, w))
+            with torch.enable_grad():
+                image = Image.fromarray((preprocessed_img_array * 255).astype('uint8'))
+                tensor = self.transform(image).unsqueeze(0).to(self.device).requires_grad_(True)
+                logits = self.model(tensor)
+                activations = features[0]
+                gradients, = torch.autograd.grad(logits[:, target_class].sum(), activations)
+                weights = gradients.mean(dim=(2, 3), keepdim=True)
+                heatmap = (weights * activations).sum(dim=1).relu().detach().squeeze(0).cpu().numpy()
+            peak = float(heatmap.max())
+            if not np.isfinite(heatmap).all() or peak <= 1e-8:
+                return np.zeros_like(heatmap)
+            return heatmap / peak
+        except Exception as exc:
+            medical_log(f"Grad-CAM 生成失败: {exc}", "error")
+            return np.zeros(preprocessed_img_array.shape[:2], dtype=np.float32)
+        finally:
+            hook.remove()
 
     def overlay_heatmap_on_image(self, original_img_array: np.ndarray, heatmap: np.ndarray, alpha: float = 0.5) -> np.ndarray:
         """
@@ -210,45 +133,25 @@ class ChestPneumoniaClassifier:
         heatmap_colored = cv2.applyColorMap(np.uint8(255 * heatmap_resized), cv2.COLORMAP_JET)
         
         # 叠加到原图
-        overlay = cv2.addWeighted(original_img, 1 - alpha, heatmap_colored, alpha, 0)
+        opacity = (alpha * np.clip(heatmap_resized, 0, 1))[..., None]
+        overlay = (original_img * (1 - opacity) + heatmap_colored * opacity).astype(np.uint8)
         
         return overlay
 
     def get_heatmap_base64(self, preprocessed_img_array, original_img_array=None, target_class=1) -> str:
+        """Render classifier attention over the source image, preserving its proportions."""
         import base64
-        
-        try:
-            heatmap = self.generate_heatmap(preprocessed_img_array, target_class)
-            
-            if heatmap is None or heatmap.max() < 0.01:
-                medical_log("⚠️ 热力图无效，跳过生成", "warning")
-                return ""
-            
-            # 始终使用预处理图片（224x224）叠加，确保热力图正确显示
-            # 因为 Grad-CAM 是在 224x224 上生成的，叠加到 224x224 上位置才正确
-            original_img = np.clip(preprocessed_img_array * 255, 0, 255).astype(np.uint8)
-            
-            # 确保是彩色
-            if len(original_img.shape) == 2:
-                original_img = cv2.cvtColor(original_img, cv2.COLOR_GRAY2BGR)
-            elif original_img.shape[2] == 1:
-                original_img = cv2.cvtColor(original_img, cv2.COLOR_GRAY2BGR)
-            
-            # 热力图叠加到 224x224 图片上
-            heatmap_resized = cv2.resize(heatmap, (224, 224))
-            heatmap_colored = cv2.applyColorMap(np.uint8(255 * heatmap_resized), cv2.COLORMAP_JET)
-            overlay = cv2.addWeighted(original_img, 0.6, heatmap_colored, 0.4, 0)
 
-            # 放大到 448x448 提升前端展示清晰度（2x 无损放大）
-            overlay = cv2.resize(overlay, (448, 448), interpolation=cv2.INTER_CUBIC)
-
-            # 编码
-            _, buffer = cv2.imencode('.png', overlay)
-            img_base64 = base64.b64encode(buffer).decode('utf-8')
-            return f"data:image/png;base64,{img_base64}"
-            
-        except Exception as e:
-            medical_log(f"❌ 热力图 Base64 生成失败: {e}", "error")
-            import traceback
-            traceback.print_exc()
+        heatmap = self.generate_heatmap(preprocessed_img_array, target_class)
+        if not np.isfinite(heatmap).all() or heatmap.max() < 0.01:
             return ""
+        image = original_img_array
+        if image is None:
+            image = cv2.cvtColor(np.clip(preprocessed_img_array * 255, 0, 255).astype(np.uint8), cv2.COLOR_RGB2BGR)
+        h, w = image.shape[:2]
+        scale = min(1.0, 1024 / max(h, w))
+        if scale < 1:
+            image = cv2.resize(image, (max(1, round(w*scale)), max(1, round(h*scale))))
+        overlay = self.overlay_heatmap_on_image(image, heatmap, alpha=0.55)
+        encoded, buffer = cv2.imencode('.png', overlay)
+        return f"data:image/png;base64,{base64.b64encode(buffer).decode('utf-8')}" if encoded else ""

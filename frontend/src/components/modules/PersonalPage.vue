@@ -5,7 +5,7 @@
 <script>
 import { errHandle, msgHandle, writeImgDataFunc, convertTime, openNewTab } from "@/utils/tools";
 import { convertBlobToBase64, logout, getCookie, 
-  modifyUserInfo, getMailList, getMailList_Reverse, addMailItem, modifyUserAvatar, 
+  getMailList, getMailList_Reverse, addMailItem, modifyUserAvatar,
   modifyUserPassword, deleteMailItem, getUserAvatar, getUserInfo } from "@/api/api";
 import "@/assets/css/file_input.css";
 import { Delete } from '@element-plus/icons-vue'
@@ -20,7 +20,9 @@ export default
         userId:-1, // 当前登录用户的userId（token的userId）
         aimUserId:-1, // 当前主页对应用户的userId
         userName:'正在加载...',
-        userRole: 'doctor',
+        displayName:'',
+        clinicalProfile:{},
+        userRole: '',
         userType:-1,  // 0=患者，1=医师，2=其他人员
         userSex:-1,
         userSexPermission:-1, // 1=仅自己可见；0=公开；-1=正在加载
@@ -36,9 +38,7 @@ export default
         userImportantInfoPermission:-1, // 1=仅自己可见；0=公开；-1=正在加载
         userAvatar:'/images/null_avatar.jpg',
         userRegisterTime:0,
-        changeInfoFormVisible:false,  // 修改信息弹窗打开状态
         loading:true,  // 临时先改成未加载状态
-        isModifyInfo:false,  // 是否正在提交修改信息表单（决定是否显示加载图标）
         images:[], // 预加载的背景图片数据
         timer:null,  // 背景切换定时器
         passwordFormVisible:false,  // 修改密码弹窗打开状态
@@ -53,21 +53,6 @@ export default
         mailActiveName:'', 
         mailSendContent:'',  // 发送的留言内容
         InfoForm:{  // 待修改信息的各项数据
-          // 无需userId
-          userName:'',
-          userType:-1,
-          userSex:-1,
-          userSexPermission:true,  // true=仅自己可见；false=公开
-          userAge:-1,
-          userAgePermission:true,  // true=仅自己可见；false=公开
-          userFrom:'',
-          userFromPermission:true,  // true=仅自己可见；false=公开
-          userContact:'',
-          userContactPermission:true,  // true=仅自己可见；false=公开
-          userDescription:'',
-          userImportantInfo:'',
-          userImportantInfoPermission:true,  // true=仅自己可见；false=公开
-          department:'', 
           userAvatar:'',
           user_input_old_password:'',
           user_input_new_password:'',
@@ -85,7 +70,7 @@ export default
         if (this.userName === null || this.userName === undefined) {
           return '无效姓名';
         }
-        return this.userName;
+        return this.displayName || this.userName;
       },
       userType_text() {
         return {admin: '管理员', doctor: '医生', patient: '患者', doctor_pending: '医师资质待审核'}[this.userRole] ?? '未标明';
@@ -94,37 +79,35 @@ export default
         if(this.userSexPermission === 1 && this.userId!==this.aimUserId){
           return "<未公开>"
         }
-        return {0: '男', 1: '女'}[this.userSex] ?? '未填写';
+        return {0: '男', 1: '女', '男':'男', '女':'女', '其他':'其他', '未说明':'未说明'}[this.userSex] ?? '未填写';
       },
       userAge_text() {
-        if (this.userAge === -1) {
-          return '正在加载...';
-        }
         if(this.userAgePermission === 1 && this.userId!==this.aimUserId){
           return "<未公开>"
         }
-        return this.userAge.toString() + ' 周岁';
+        if (this.userAge === -1 || this.userAge == null || this.userAge === '' || this.userAge === 0 || this.userAge === '0') return '未填写';
+        return /^\d+$/.test(String(this.userAge)) ? `${this.userAge} 周岁` : String(this.userAge);
       },
       userFrom_text() {
         if(this.userFromPermission === 1 && this.userId!==this.aimUserId){
           return "<未公开>"
         }
-        return this.userFrom;
+        return this.userFrom || '未填写';
       },
       userContact_text() {
         if(this.userContactPermission === 1 && this.userId!==this.aimUserId){
           return "<未公开>"
         }
-        return this.userContact;
+        return this.userContact || '未填写';
       },
       userDescription_text() {
-        return this.userDescription;
+        return this.userDescription || '未填写';
       },
       userImportantInfo_text() {
         if(this.userImportantInfoPermission === 1 && this.userId!==this.aimUserId){
           return "<未公开>"
         }
-        return this.userImportantInfo;
+        return this.userImportantInfo || '未填写';
       },
       userRegisterTime_text() {
         if (this.userRegisterTime === null || this.userRegisterTime === undefined) {
@@ -168,9 +151,6 @@ export default
             }
           }
         },
-        ppRenderPermissionText(value) {
-          return value ? '私密' : '公开';
-        },
         loadPage(){
           this.preloadImages().then(() => {
             this.ChangeBackground();
@@ -182,7 +162,7 @@ export default
             this.aimUserId=this.userId;
           }
           else{
-            this.aimUserId=parseInt(aimUserId);
+            this.aimUserId=String(aimUserId);
           }
           
           getUserInfo(this.aimUserId).then(res=>{
@@ -192,10 +172,12 @@ export default
             }
             else {
               this.userName=res.data.userInfo.userName;
+              this.displayName=res.data.userInfo.displayName || this.userName;
+              this.clinicalProfile=res.data.userInfo.clinicalProfile || {};
               this.userRole = res.data.userInfo.role;
               this.userType = {patient: 0, doctor: 1, admin: 2}[this.userRole] ?? -1;
               const sex = res.data.userInfo.userSex;
-              this.userSex = sex === '男' || sex === 0 || sex === '0' ? 0 : sex === '女' || sex === 1 || sex === '1' ? 1 : -1;
+              this.userSex = sex ?? -1;
               this.userAge = res.data.userInfo.userAge ?? -1;
               this.userFrom = res.data.userInfo.userFrom ?? '';
               this.userContact = res.data.userInfo.userContact ?? '';
@@ -213,19 +195,6 @@ export default
                 this.InfoForm.userAvatar=this.userAvatar;
                 this.InfoForm.PersonalPage_el_avatar_01_src=this.InfoForm.userAvatar;
               });
-              this.InfoForm.userName=this.userName;
-              this.InfoForm.userType=this.userType;
-              this.InfoForm.userSex=this.userSex;
-              this.InfoForm.userAge=this.userAge;
-              this.InfoForm.userFrom=this.userFrom;
-              this.InfoForm.userContact=this.userContact;
-              this.InfoForm.userDescription=this.userDescription;
-              this.InfoForm.userImportantInfo=this.userImportantInfo;
-              this.InfoForm.userSexPermission=this.userSexPermission===1 ? true : false;
-              this.InfoForm.userAgePermission=this.userAgePermission===1 ? true : false;
-              this.InfoForm.userFromPermission=this.userFromPermission===1 ? true : false;
-              this.InfoForm.userContactPermission=this.userContactPermission===1 ? true : false;
-              this.InfoForm.userImportantInfoPermission=this.userImportantInfoPermission===1 ? true : false;
               this.loading=false;
             }
           });
@@ -240,107 +209,6 @@ export default
             msgHandle(res);
           });
         },
-        changeUserInfo()
-      {
-          this.isModifyInfo = true;
-          
-          // 先检查 InfoForm 是否存在
-          if (!this.InfoForm) {
-              msgHandle("数据未加载，请刷新页面");
-              this.isModifyInfo = false;
-              return;
-          }
-          
-          if (!this.InfoForm.userName || this.InfoForm.userName.trim() === '') {
-              msgHandle("修改失败：您必须设置姓名");
-              this.isModifyInfo = false;
-              return;
-          }
-          
-          if (this.InfoForm.userSex == -1) {
-              msgHandle("修改失败：请您选择性别");
-              this.isModifyInfo = false;
-              return;
-          }
-          
-          if (isNaN(parseInt(this.InfoForm.userAge))) {
-              msgHandle('修改失败：年龄必须填写阿拉伯数字');
-              this.isModifyInfo = false;
-              return;
-          }
-          
-          if (!this.InfoForm.userAge || this.InfoForm.userAge === '' || this.InfoForm.userAge < 0) {
-              msgHandle("修改失败：您必须设置符合条件的年龄");
-              this.isModifyInfo = false;
-              return;
-          }
-          
-          if (!this.InfoForm.userFrom || this.InfoForm.userFrom === '') {
-              msgHandle("修改失败：您必须填写来源地");
-              this.isModifyInfo = false;
-              return;
-          }
-          
-          if (!this.InfoForm.userContact || this.InfoForm.userContact === '') {
-              msgHandle("修改失败：您必须设置联系方式");
-              this.isModifyInfo = false;
-              return;
-          }
-          
-          // 关键修改：加上 || '' 防止 undefined
-          if ((this.InfoForm.userDescription || '').length > 1024 || !this.InfoForm.userDescription || this.InfoForm.userDescription === '') {
-              msgHandle("修改失败：您未填写自述或您的自述过长");
-              this.isModifyInfo = false;
-              return;
-          }
-          
-          if ((this.InfoForm.userImportantInfo || '').length > 1024 || !this.InfoForm.userImportantInfo || this.InfoForm.userImportantInfo === '') {
-              msgHandle("修改失败：您未填写重要信息或您的重要信息过长");
-              this.isModifyInfo = false;
-              return;
-          }
-              // 权限字段转换
-              const userSexPermission = this.InfoForm.userSexPermission ? 1 : 0;
-              const userAgePermission = this.InfoForm.userAgePermission ? 1 : 0;
-              const userFromPermission = this.InfoForm.userFromPermission ? 1 : 0;
-              const userContactPermission = this.InfoForm.userContactPermission ? 1 : 0;
-              const userImportantInfoPermission = this.InfoForm.userImportantInfoPermission ? 1 : 0;
-              
-              // 调用修改接口
-              modifyUserInfo({
-                  userId: this.userId,
-                  userName: this.InfoForm.userName,
-                  userSex: this.InfoForm.userSex,
-                  userSexPermission: userSexPermission,
-                  userAge: this.InfoForm.userAge,
-                  userAgePermission: userAgePermission,
-                  userFrom: this.InfoForm.userFrom,
-                  userFromPermission: userFromPermission,
-                  userContact: this.InfoForm.userContact,
-                  userContactPermission: userContactPermission,
-                  userDescription: this.InfoForm.userDescription,
-                  userImportantInfo: this.InfoForm.userImportantInfo,
-                  userImportantInfoPermission: userImportantInfoPermission,
-                  department: this.InfoForm.department
-              })
-              .then(res => {
-                  this.isModifyInfo = false;
-                  if (res.data.code !== 0) {
-                      msgHandle('修改失败：' + res.data.msg);
-                      return;
-                  }
-                  msgHandle('修改成功！').then(() => {
-                      this.changeInfoFormVisible = false;
-                      window.location.reload();
-                  });
-              })
-              .catch(res => {
-                  this.isModifyInfo = false;
-                  msgHandle('修改失败：' + res);
-              });
-          },
-
-  
         changeUserAvatar()
         {
           modifyUserAvatar(this.InfoForm.userAvatar).then(res=>{
@@ -589,7 +457,7 @@ export default
             <el-image id="PersonalPage-Image01" :src="userAvatar" :preview-src-list="[userAvatar]"></el-image>
           </div>
           <div id="PersonalPage-Div03">
-            <el-card shadow="always" id="PersonalPage-Card01"> {{ userName }}的个人名片 </el-card>
+            <el-card shadow="always" id="PersonalPage-Card01"> {{ userName_text }}的个人名片 </el-card>
           </div>
         </div>
         <div id="PersonalPage-Div04">
@@ -598,25 +466,24 @@ export default
               <div class="card-header">
                 <span style="font-size: large;"><b>用户个人信息清单</b></span>&nbsp;&nbsp;
                 <span style="font-size: small;">注册时间：{{ userRegisterTime_text }}</span>&nbsp;&nbsp;
-                <el-button type="primary" plain @click="changeInfoFormVisible = true" v-if="this.userId===this.aimUserId">
-                  修改信息
+                <el-button type="primary" plain @click="$router.push({name:'AccountSetup',query:{from:'personal'}})" v-if="this.userId===this.aimUserId">
+                  编辑完整资料
                 </el-button>
               </div>
             </template>
           <div style="overflow-y: auto; height: 45vh;">
             <div class="PersonalPage-TableItem">
-              <div style="flex-grow: 1;font-weight: bolder;">用户姓名</div>
+              <div style="flex-grow: 1;font-weight: bolder;">姓名</div>
               <div style="flex-grow: 1;width: 50%;text-align: left;">{{userName_text}}</div>
             </div>
             <div class="PersonalPage-TableItem">
-              <div style="flex-grow: 1;font-weight: bolder;">用户类型</div>
-              <div style="flex-grow: 1;width: 50%;text-align: left;">{{userType_text}}</div>
+              <div style="flex-grow: 1;font-weight: bolder;">登录账号名</div>
+              <div style="flex-grow: 1;width: 50%;text-align: left;">{{userName}}</div>
             </div>
             <div class="PersonalPage-TableItem">
                 <div style="flex-grow: 1;font-weight: bolder;">用户角色</div>
                 <div style="flex-grow: 1;width: 50%;text-align: left;">
-                    <el-tag v-if="userRole === 'admin'" type="danger" size="large">admin</el-tag>
-                    <el-tag v-else type="success" size="large">医生</el-tag>
+                    <el-tag :type="({admin:'danger',doctor:'success',patient:'info',doctor_pending:'warning'})[userRole] || 'info'" size="large">{{ userType_text }}</el-tag>
                 </div>
             </div>
             <div class="PersonalPage-TableItem">
@@ -628,13 +495,31 @@ export default
               <div style="flex-grow: 1;width: 50%;text-align: left;">{{userAge_text}}</div>
             </div>
             <div class="PersonalPage-TableItem">
-              <div style="flex-grow: 1;font-weight: bolder;">用户来源</div>
+              <div style="flex-grow: 1;font-weight: bolder;">地区</div>
               <div style="flex-grow: 1;width: 50%;text-align: left;">{{userFrom_text}}</div>
             </div>
-            <div class="PersonalPage-TableItem">
-    <div style="flex-grow: 1;font-weight: bolder;">所属科室</div>
-    <div style="flex-grow: 1;width: 50%;text-align: left;">{{ userDepartment || '未填写' }}</div>
-</div>
+            <template v-if="userRole === 'doctor' || userRole === 'doctor_pending'">
+              <div class="PersonalPage-TableItem">
+                <div style="flex-grow: 1;font-weight: bolder;">医疗机构</div>
+                <div style="flex-grow: 1;width: 50%;text-align: left;">{{ clinicalProfile.hospital || '未填写' }}</div>
+              </div>
+              <div class="PersonalPage-TableItem">
+                <div style="flex-grow: 1;font-weight: bolder;">所属科室</div>
+                <div style="flex-grow: 1;width: 50%;text-align: left;">{{ clinicalProfile.department || userDepartment || '未填写' }}</div>
+              </div>
+              <div class="PersonalPage-TableItem">
+                <div style="flex-grow: 1;font-weight: bolder;">职称</div>
+                <div style="flex-grow: 1;width: 50%;text-align: left;">{{ clinicalProfile.professional_title || '未填写' }}</div>
+              </div>
+              <div v-if="userId === aimUserId" class="PersonalPage-TableItem">
+                <div style="flex-grow: 1;font-weight: bolder;">执业证书编号</div>
+                <div style="flex-grow: 1;width: 50%;text-align: left;">{{ clinicalProfile.license_number || '未填写' }}</div>
+              </div>
+            </template>
+            <div v-if="userRole === 'patient' && userId === aimUserId" class="PersonalPage-TableItem">
+              <div style="flex-grow: 1;font-weight: bolder;">既往病史及过敏史</div>
+              <div style="flex-grow: 1;width: 50%;text-align: left;white-space: pre-wrap;">{{ clinicalProfile.history || '未填写' }}</div>
+            </div>
             <div class="PersonalPage-TableItem">
               <div style="flex-grow: 1;font-weight: bolder;">联系方式</div>
               <div style="flex-grow: 1;width: 50%;text-align: left;">{{userContact_text}}</div>
@@ -653,99 +538,13 @@ export default
 
           <div id="PersonalPage-Div05">
             <el-button type="primary" round @click="this.$router.push('/main/HomePage')">返回首页</el-button>
+            <el-button v-if="userId === aimUserId" round @click="avatarFormVisible = true">更换头像</el-button>
+            <el-button v-if="userId === aimUserId" round @click="passwordFormVisible = true">修改密码</el-button>
             <el-button type="danger" round @click="LogOut()" v-if="this.userId===this.aimUserId">退出登录</el-button>
           </div>
         </div>
 
 
-
-      <el-dialog v-model="changeInfoFormVisible" title="修改个人信息" style="min-width: 20rem;font-family: font02;font-size: large;">
-      <div style="overflow-y: auto; height: 60vh;" v-loading="isModifyInfo" element-loading-text="正在修改用户信息..." element-loading-background="rgba(50, 50, 50, 0.6)">
-        <el-form :model="InfoForm">
-          <h3>个人基本信息内容修改</h3>
-          <div style="width: 100%;display: flex;justify-content: center;padding-top: 0.5rem;">
-            <p style="width: 75%;">
-              您修改内容后，请单击表单尾部的“确定”按钮以保存生效。
-            </p>
-          </div>
-          <br>
-          <el-form-item label="您的姓名">
-            <el-input v-model="InfoForm.userName" autocomplete="off" />
-          </el-form-item>
-          <el-form-item label="您的性别">
-            <el-radio-group v-model="InfoForm.userSex">
-              <el-radio-button :label="0">男</el-radio-button>
-              <el-radio-button :label="1" >女</el-radio-button>
-            </el-radio-group>
-          </el-form-item>
-          <el-form-item label="用户类型">
-            <span>{{ userType_text }}</span>
-          </el-form-item>
-          <el-form-item label="您的年龄">
-            <el-input v-model="InfoForm.userAge" autocomplete="off" />
-          </el-form-item>
-          <el-form-item label="您的来源">
-            <el-input v-model="InfoForm.userFrom" autocomplete="off" />
-          </el-form-item>
-          <el-form-item label="所属科室">
-    <el-input v-model="InfoForm.department" autocomplete="off" />
-</el-form-item>
-          <el-form-item label="联系方式">
-            <el-input v-model="InfoForm.userContact" autocomplete="off" />
-          </el-form-item>
-          <el-form-item label="用户描述">
-            <el-input v-model="InfoForm.userDescription" autocomplete="off" />
-          </el-form-item>
-          <el-form-item label="重要信息">
-            <el-input v-model="InfoForm.userImportantInfo" autocomplete="off" />
-          </el-form-item><br>
-          <h3>隐私权限设定</h3>
-          <div style="width: 100%;display: flex;justify-content: center;padding-top: 0.5rem;">
-            <p style="width: 75%;">
-              对于下列所有选项，您勾选意味着对应信息只有您自己可见，若取消勾选则可由所有已注册用户查看与检索。
-            </p>
-          </div>
-          <br>
-          <div style="display: flex;justify-content: center;">
-          <div style="text-align: left; width: 88%; overflow-y: auto;">
-            <div class="pp-permission-item-div">
-              <el-checkbox v-model="InfoForm.userSexPermission" label="您的性别" size="large" />&nbsp;&nbsp;
-              <span>（当前权限：<span class="pp-permission-item-span">{{ ppRenderPermissionText(InfoForm.userSexPermission) }}</span>）</span>
-            </div>
-            <div class="pp-permission-item-div">
-              <el-checkbox v-model="InfoForm.userAgePermission" label="您的年龄" size="large" />&nbsp;&nbsp;
-              <span>（当前权限：<span class="pp-permission-item-span">{{ ppRenderPermissionText(InfoForm.userAgePermission) }}</span>）</span>
-            </div>
-            <div class="pp-permission-item-div">
-              <el-checkbox v-model="InfoForm.userFromPermission" label="您的来源地" size="large" />&nbsp;&nbsp;
-              <span>（当前权限：<span class="pp-permission-item-span">{{ ppRenderPermissionText(InfoForm.userFromPermission) }}</span>）</span>
-            </div>
-            <div class="pp-permission-item-div">
-              <el-checkbox v-model="InfoForm.userContactPermission" label="联系方式" size="large" />&nbsp;&nbsp;
-              <span>（当前权限：<span class="pp-permission-item-span">{{ ppRenderPermissionText(InfoForm.userContactPermission) }}</span>）</span>
-            </div>
-            <div class="pp-permission-item-div">
-              <el-checkbox v-model="InfoForm.userImportantInfoPermission" label="重要信息" size="large" />&nbsp;&nbsp;
-              <span>（当前权限：<span class="pp-permission-item-span">{{ ppRenderPermissionText(InfoForm.userImportantInfoPermission) }}</span>）</span>
-            </div>
-            <br>
-          </div>
-          </div>
-        </el-form>
-        <br>
-        <div>
-          <div style="text-align: right;margin-right: 1.5rem;">
-            <el-button type="primary" round @click="this.avatarFormVisible = true">更换头像</el-button>
-            <el-button type="warning" round @click="this.passwordFormVisible = true">修改密码</el-button>
-          </div>
-          <br>
-          <span class="dialog-footer">
-            <el-button @click="changeInfoFormVisible = false">取消</el-button>
-            <el-button type="primary" @click="changeUserInfo()">确定</el-button>
-          </span>
-        </div>
-      </div>
-      </el-dialog>
 
       <el-dialog v-model="avatarFormVisible" title="更换您的头像" style="min-width: 16rem;font-family: font02;font-size: large;">
         <img :src="InfoForm.PersonalPage_el_avatar_01_src" id="PersonalPage-el-avatar-01" ref="PersonalPage_el_avatar_01" style="border-radius: 4px; height: 4rem; width: 4rem; background-size: cover; box-shadow: 0 0.35rem 0.35rem 0 rgba(0,0,0,0.5);object-fit: cover;" /><br><br>

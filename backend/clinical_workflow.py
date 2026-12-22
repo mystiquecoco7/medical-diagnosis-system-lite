@@ -1,6 +1,8 @@
 """Patient-initiated screening requests and immutable physician-published reports."""
 
 import json
+import re
+import sqlite3
 from contextlib import closing
 from datetime import datetime
 from time import time
@@ -35,17 +37,90 @@ def profile_for(conn, patient_id):
     ).fetchone()
     if not row:
         raise HTTPException(404, "未找到可用患者")
-    return dict(row)
+    profile = dict(row)
+    profile['sex'] = {'0': '男', '1': '女'}.get(str(profile['sex']), profile['sex'])
+    if profile['sex'] not in ('男','女'):
+        profile['sex'] = ''
+    return profile
 
 
 def doctor_patient(conn, doctor_id, patient_id):
     if not conn.execute(
         """SELECT 1 FROM screening_requests WHERE doctor_id = ? AND patient_id = ? AND state <> 'cancelled'
-           UNION SELECT 1 FROM medical_records WHERE doctor_id = ? AND patient_id = ? LIMIT 1""",
-        (doctor_id, patient_id, doctor_id, patient_id),
+           UNION SELECT 1 FROM medical_records WHERE doctor_id = ? AND patient_id = ?
+           UNION SELECT 1 FROM patient_links WHERE doctor_id=? AND patient_id=? AND state='approved' LIMIT 1""",
+        (doctor_id, patient_id, doctor_id, patient_id, doctor_id, patient_id),
     ).fetchone():
         raise HTTPException(403, "请先建立患者授权的检查关系")
     return profile_for(conn, patient_id)
+
+
+class AccountProfile(BaseModel):
+    contact: str | None = Field(default=None, max_length=120)
+    region: str | None = Field(default=None, max_length=160)
+    description: str | None = Field(default=None, max_length=1000)
+    note: str | None = Field(default=None, max_length=1000)
+    sex: str | None = Field(default=None, max_length=20)
+    age: str | None = Field(default=None, max_length=3)
+    contact_private: bool | None = None
+    region_private: bool | None = None
+    sex_private: bool | None = None
+    age_private: bool | None = None
+    note_private: bool | None = None
+
+
+def account_for(conn, user_id):
+    user = conn.execute("SELECT * FROM users WHERE user_id=?", (user_id,)).fetchone()
+    return {
+        "username": user['user_name'], "contact": user['user_contact'] or '', "region": user['user_from'] or '',
+        "description": user['user_description'] or '', "note": user['user_important_info'] or '',
+        "sex": {'0': '男', '1': '女', '男':'男', '女':'女'}.get(str(user['user_sex']), ''),
+        "age": str(user['user_age']) if user['user_age'] and str(user['user_age']).isdigit() else '',
+        **{f'{field}_private': bool(user[column]) for field, column in (
+            ('contact','user_contact_permission'), ('region','user_from_permission'), ('sex','user_sex_permission'),
+            ('age','user_age_permission'), ('note','user_important_info_permission'))},
+    }
+
+
+def save_account(conn, user_id, role, account):
+    if account is None:
+        return
+    values = account.model_dump(exclude_none=True)
+    mapping = {'contact':'user_contact', 'region':'user_from', 'description':'user_description', 'note':'user_important_info',
+               'contact_private':'user_contact_permission', 'region_private':'user_from_permission', 'sex_private':'user_sex_permission',
+               'age_private':'user_age_permission', 'note_private':'user_important_info_permission'}
+    if role != 'patient':
+        mapping.update(sex='user_sex', age='user_age')
+    if 'sex' in values and role != 'patient' and values['sex'] not in ('', '男', '女'):
+        raise HTTPException(422, '性别选项无效')
+    if 'age' in values and role != 'patient':
+        age = values['age'].strip()
+        if age and (not age.isdigit() or not 0 <= int(age) <= 130):
+            raise HTTPException(422, '请填写有效年龄')
+        values['age'] = int(age) if age else 0
+    if 'contact' in values:
+        contact = values['contact'].strip().lower()
+        if contact and not re.fullmatch(r'(?:[^\s@]+@[^\s@]+\.[^\s@]+|\+?[0-9]{6,20})', contact):
+            raise HTTPException(422, '请输入有效的邮箱或联系电话')
+        values['contact'] = contact
+    updates = {mapping[key]: (value.strip() if isinstance(value, str) else value) for key, value in values.items() if key in mapping}
+    if updates:
+        try:
+            conn.execute(f"UPDATE users SET {', '.join(column+'=?' for column in updates)} WHERE user_id=?", (*updates.values(), user_id))
+        except sqlite3.IntegrityError as exc:
+            raise HTTPException(409, '该联系方式已经被其他账号使用') from exc
+        audit(conn, user_id, 'account_profile_updated', user_id)
+
+
+def clinical_profile_for(conn, user_id, role):
+    if role == 'patient':
+        return profile_for(conn, user_id)
+    if role in ('doctor', 'doctor_pending'):
+        row = conn.execute('SELECT * FROM doctor_profiles WHERE doctor_id=?', (user_id,)).fetchone()
+        user = conn.execute('SELECT user_name, department, user_from FROM users WHERE user_id=?', (user_id,)).fetchone()
+        return dict(row) if row else {'full_name': user['user_name'], 'hospital': user['user_from'] or '',
+            'department': user['department'] or '', 'professional_title': '', 'license_number': ''}
+    return {}
 
 
 class PatientProfile(BaseModel):
@@ -53,6 +128,7 @@ class PatientProfile(BaseModel):
     sex: str = Field(default="", max_length=20)
     age: str = Field(default="", max_length=30)
     history: str = Field(default="", max_length=2000)
+    account: AccountProfile | None = None
 
 
 class DoctorProfile(BaseModel):
@@ -61,11 +137,12 @@ class DoctorProfile(BaseModel):
     department: str = Field(min_length=1, max_length=80)
     professional_title: str = Field(min_length=1, max_length=80)
     license_number: str = Field(min_length=1, max_length=100)
+    account: AccountProfile | None = None
 
 
 def profile_needs_completion(conn, user_id, role):
     if role == 'patient':
-        return not conn.execute("SELECT 1 FROM patient_profiles WHERE patient_id=? AND trim(full_name)<>'' AND trim(sex)<>'' AND trim(age)<>''", (user_id,)).fetchone()
+        return not conn.execute("SELECT 1 FROM patient_profiles WHERE patient_id=? AND trim(full_name)<>'' AND sex IN ('男','女') AND trim(age)<>''", (user_id,)).fetchone()
     if role in ('doctor', 'doctor_pending'):
         return not conn.execute("SELECT 1 FROM doctor_profiles WHERE doctor_id=?", (user_id,)).fetchone()
     return False
@@ -75,15 +152,15 @@ def profile_needs_completion(conn, user_id, role):
 def get_onboarding(viewer=Depends(current_user)):
     role, user_id = viewer['role'], viewer['user_id']
     with closing(get_db()) as conn:
-        if role == 'patient':
-            data = profile_for(conn, user_id)
-        elif role in ('doctor', 'doctor_pending'):
-            row = conn.execute('SELECT * FROM doctor_profiles WHERE doctor_id=?', (user_id,)).fetchone()
-            user = conn.execute('SELECT user_name, department, user_from FROM users WHERE user_id=?', (user_id,)).fetchone()
-            data = dict(row) if row else {'full_name': '', 'hospital': user['user_from'] or '', 'department': user['department'] or '', 'professional_title': '', 'license_number': ''}
-        else:
-            raise HTTPException(403, '该账号无需填写临床资料')
-        return {'code': 0, 'role': role, 'complete': not profile_needs_completion(conn, user_id, role), 'data': data}
+        return {'code': 0, 'role': role, 'complete': not profile_needs_completion(conn, user_id, role),
+                 'data': clinical_profile_for(conn, user_id, role), 'account': account_for(conn, user_id)}
+
+
+@router.post('/account-profile')
+def update_account_profile(data: AccountProfile, viewer=Depends(current_user)):
+    with closing(get_db()) as conn, conn:
+        save_account(conn, viewer['user_id'], viewer['role'], data)
+    return {'code': 0}
 
 
 @router.post('/doctor-profile')
@@ -104,6 +181,7 @@ def save_doctor_profile(data: DoctorProfile, viewer=Depends(current_user)):
             department=excluded.department,professional_title=excluded.professional_title,license_number=excluded.license_number,
             updated_at=MAX(doctor_profiles.updated_at+1,excluded.updated_at)''',
             (user_id, *values, int(time()*1000)))
+        save_account(conn, user_id, viewer['role'], data.account)
         audit(conn, user_id, 'doctor_profile_submitted', user_id)
     return {'code': 0}
 
@@ -136,13 +214,14 @@ def update_profile(data: PatientProfile, viewer=Depends(current_patient)):
     name = data.full_name.strip()
     if not name:
         raise HTTPException(422, "请输入患者姓名")
-    if data.sex.strip() not in ('男', '女', '其他', '未说明') or not data.age.strip():
+    if data.sex.strip() not in ('男', '女') or not data.age.strip():
         raise HTTPException(422, '请填写性别与年龄')
     with closing(get_db()) as conn, conn:
         conn.execute("""INSERT INTO patient_profiles VALUES (?, ?, ?, ?, ?, ?)
             ON CONFLICT(patient_id) DO UPDATE SET full_name=excluded.full_name,
             sex=excluded.sex, age=excluded.age, history=excluded.history, updated_at=excluded.updated_at""",
             (viewer["user_id"], name, data.sex.strip(), data.age.strip(), data.history.strip(), int(time())))
+        save_account(conn, viewer['user_id'], viewer['role'], data.account)
         audit(conn, viewer["user_id"], "profile_updated", viewer["user_id"])
     return {"code": 0}
 
@@ -155,6 +234,61 @@ def list_doctors(_viewer=Depends(current_patient)):
             FROM users u LEFT JOIN doctor_profiles p ON p.doctor_id=u.user_id
             WHERE u.role='doctor' AND u.status=0 ORDER BY user_name LIMIT 200""").fetchall()
     return {"code": 0, "data": [dict(row) for row in rows]}
+
+
+@router.post('/patient-links')
+def request_patient_link(data: dict, viewer=Depends(current_doctor)):
+    account = data.get('account')
+    if not isinstance(account, str) or not account.strip() or len(account.strip()) > 128:
+        raise HTTPException(422, '请输入患者登录账号或患者编号')
+    with closing(get_db()) as conn, conn:
+        conn.execute('BEGIN IMMEDIATE')
+        patient = conn.execute("SELECT user_id FROM users WHERE role='patient' AND status=0 AND user_name=?", (account.strip(),)).fetchone()
+        if not patient:
+            patient = conn.execute("SELECT user_id FROM users WHERE role='patient' AND status=0 AND user_id=?", (account.strip(),)).fetchone()
+        if not patient:
+            raise HTTPException(404, '未找到该患者账号，请核对登录账号或编号')
+        existing = conn.execute('SELECT * FROM patient_links WHERE doctor_id=? AND patient_id=?', (viewer['user_id'],patient['user_id'])).fetchone()
+        if existing and existing['state'] in ('approved','pending'):
+            return {'code':0,'state':existing['state'],'link_id':existing['link_id']}
+        now = int(time())
+        link_id = existing['link_id'] if existing else 'LINK-' + uuid4().hex
+        conn.execute('''INSERT INTO patient_links VALUES (?,?,?,'pending',?,?)
+            ON CONFLICT(doctor_id,patient_id) DO UPDATE SET state='pending',updated_at=excluded.updated_at''',
+            (link_id,viewer['user_id'],patient['user_id'],now,now))
+        audit(conn,viewer['user_id'],'patient_link_requested',link_id)
+    return {'code':0,'state':'pending','link_id':link_id}
+
+
+@router.get('/patient-links')
+def list_patient_links(viewer=Depends(current_user)):
+    if viewer['role'] not in ('doctor','patient'):
+        raise HTTPException(403, '仅医生或患者可查看关联申请')
+    column = 'doctor_id' if viewer['role']=='doctor' else 'patient_id'
+    with closing(get_db()) as conn:
+        rows = conn.execute(f'''SELECT l.link_id,l.state,l.updated_at,pu.user_name AS patient_username,
+            COALESCE(dp.full_name,du.user_name) AS doctor_name,COALESCE(dp.hospital,du.user_from) AS hospital
+            FROM patient_links l JOIN users pu ON pu.user_id=l.patient_id JOIN users du ON du.user_id=l.doctor_id
+            LEFT JOIN doctor_profiles dp ON dp.doctor_id=l.doctor_id WHERE l.{column}=?
+            ORDER BY l.updated_at DESC''',(viewer['user_id'],)).fetchall()
+    return {'code':0,'data':[dict(row) for row in rows]}
+
+
+@router.post('/patient-links/{link_id}/decision')
+def decide_patient_link(link_id: str, data: dict, viewer=Depends(current_patient)):
+    accepted = data.get('accepted')
+    if not isinstance(accepted,bool):
+        raise HTTPException(422, '请选择同意或拒绝')
+    with closing(get_db()) as conn, conn:
+        conn.execute('BEGIN IMMEDIATE')
+        if accepted and profile_needs_completion(conn,viewer['user_id'],'patient'):
+            raise HTTPException(422, '请先完善患者健康档案')
+        state = 'approved' if accepted else 'declined'
+        updated = conn.execute("UPDATE patient_links SET state=?,updated_at=? WHERE link_id=? AND patient_id=? AND state='pending'",(state,int(time()),link_id,viewer['user_id']))
+        if not updated.rowcount:
+            raise HTTPException(409, '该关联申请不存在或已处理')
+        audit(conn,viewer['user_id'],'patient_link_'+state,link_id)
+    return {'code':0,'state':state}
 
 
 @router.post("/requests")
@@ -195,8 +329,9 @@ def list_requests(viewer=Depends(current_user)):
     with closing(get_db()) as conn:
         rows = conn.execute(f"""SELECT r.request_id, r.patient_id, r.doctor_id, r.profile_json,
             r.state, r.report_id, r.cloud_consent, r.created_at, r.updated_at,
-            u.user_name AS doctor_name, length(r.image_payload) > 0 AS has_image
+            COALESCE(dp.full_name,u.user_name) AS doctor_name, length(r.image_payload) > 0 AS has_image
             FROM screening_requests r JOIN users u ON u.user_id=r.doctor_id
+            LEFT JOIN doctor_profiles dp ON dp.doctor_id=r.doctor_id
             WHERE r.{column}=? ORDER BY r.created_at DESC LIMIT 100""", (viewer["user_id"],)).fetchall()
     return {"code": 0, "data": [
         {**{key: row[key] for key in row.keys() if key != "profile_json"},
@@ -219,7 +354,7 @@ def get_request(request_id: str, viewer=Depends(current_doctor)):
         if row["state"] != "submitted":
             raise HTTPException(409, "检查请求已处理或撤回")
         return {"code": 0, "data": {
-            "request_id": request_id, "patient": json.loads(row["profile_json"]),
+            "request_id": request_id, "patient": profile_for(conn, row['patient_id']),
             "complaint": row["complaint"], "imageBase64": row["image_payload"],
             "cloud_consent": bool(row["cloud_consent"]),
         }}
@@ -349,8 +484,9 @@ def list_publications(patient_id: str = "", viewer=Depends(current_user)):
             condition, args = "p.doctor_id=? AND p.patient_id=?", [viewer["user_id"], patient_id]
         else:
             raise HTTPException(403, "无权查看该报告")
-        rows = conn.execute(f"""SELECT p.*, u.user_name AS doctor_name
+        rows = conn.execute(f"""SELECT p.*, COALESCE(dp.full_name,u.user_name) AS doctor_name
             FROM diagnosis_publications p JOIN users u ON u.user_id=p.doctor_id
+            LEFT JOIN doctor_profiles dp ON dp.doctor_id=p.doctor_id
             WHERE {condition} ORDER BY p.published_at DESC, p.version DESC LIMIT 100""", args).fetchall()
     result = []
     for row in rows:

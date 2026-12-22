@@ -52,7 +52,7 @@ export default
       
       getUserInfo(this.hp_userId).then((res) => {
           if (res.data && res.data.userInfo) {
-              this.hp_userName = res.data.userInfo.userName || '';
+              this.hp_userName = res.data.userInfo.displayName || res.data.userInfo.userName || '';
           } else {
               this.hp_userName = '';
           }

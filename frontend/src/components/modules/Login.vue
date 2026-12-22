@@ -31,16 +31,10 @@ export default
     return{
       userLoginKey:'',
       password:'',
-      userLoginKeyType: false,
       images:[],
       backgroundImageNumber:7,
       timer:null,
       isLoginWaiting:false
-    }
-  },
-  computed: {
-    userLoginKeyTypeNumber(){
-      return this.userLoginKeyType ? 1 : 0;
     }
   },
   methods:
@@ -86,7 +80,7 @@ export default
               return;
           }
 
-          loginVerification(this.userLoginKey, this.userLoginKeyTypeNumber, this.password)
+          loginVerification(this.userLoginKey, 0, this.password)
               .then(res => {
                   if (res.data.code === 0) {
                       const token = res.data.data.accessToken;
@@ -176,18 +170,9 @@ jQuery('.login-reg-panel input[type="radio"]').on('change', function() {
     <div class="white-panel" style="padding: 0 0 0 0; border-radius: 9px;">
       <div class="login-show">
         <img src="/images/mkty_en_light.svg" />
-        <input type="text" placeholder="User Identification" v-model="userLoginKey" style="border-radius: 10px;border-width: 2px;">
+        <input type="text" placeholder="用户名或账号 ID" v-model="userLoginKey" style="border-radius: 10px;border-width: 2px;">
         <input type="password" placeholder="Password" v-model="password" style="border-radius: 10px;border-width: 2px;">
         <input type="button" value="登录平台" class="login-input-button" @click="LoginBtn()">
-        <div>
-          <div class="form-check" id="conf_check01">
-            <input type="checkbox" class="form-check-input" id="conf" checked v-model="userLoginKeyType">
-            <label class="form-check-label" for="conf" style="font-size: small;">
-              使用联系方式登录<br>
-              不勾选则使用账号登录
-            </label><br>
-          </div>
-        </div>
       </div>
       <div class="register-show">
         <h2>注册账号</h2>

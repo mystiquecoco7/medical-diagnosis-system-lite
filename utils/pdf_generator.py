@@ -108,6 +108,9 @@ def build_screening_pdf(snapshot, patient_only=False):
 
     add("主诉与文本证据", SECTION)
     add(report["symptoms_text"] or "未录入主诉")
+    if report.get("patient_history"):
+        add("患者健康史（档案或医师补充）", NOTE)
+        add(report["patient_history"])
     for card in (card for card in snapshot["evidence"] if card["kind"] == "text"):
         add(f"{card['id']} · {card['title']}：{card['value']}", NOTE)
     if not snapshot["evidence"] and report["extracted_symptoms"]:
@@ -134,6 +137,11 @@ def build_screening_pdf(snapshot, patient_only=False):
     image = report_image(report["heatmap_image"], document.width)
     if image:
         story.append(KeepTogether([image, paragraph("图 · YOLO 待复核区域", NOTE)]))
+    for key, caption in (("candidate_image", "图 · YOLO 低置信候选区域（需人工确认）"),
+                         ("attention_image", "图 · ResNet18 Grad-CAM 分类关注区域（非病灶定位）")):
+        preview = report_image(report.get(key, ""), document.width)
+        if preview:
+            story.append(KeepTogether([preview, paragraph(caption, NOTE)]))
 
     add("本地报告摘要", SECTION)
     add(report["final_diagnosis"] or "待人工复核")
@@ -151,9 +159,15 @@ def build_screening_pdf(snapshot, patient_only=False):
         if review:
             for role in review["results"]:
                 if role["status"] == "completed":
-                    add(f"{label} · {role['role']}（证据 {'、'.join(role['evidence_ids'])}）", NOTE)
-                    add(role["summary"])
-                    add(f"待复核：{role['limitation']}", NOTE)
+                    add(f"{label} · {role['role']}", NOTE)
+                    if role.get("paragraphs"):
+                        for section in role["paragraphs"]:
+                            add(f"{section['title']}（证据 {'、'.join(section['evidence_ids'])}）", NOTE)
+                            add(section["text"])
+                    else:
+                        add(role["summary"])
+                        add(f"证据 {'、'.join(role['evidence_ids'])}", NOTE)
+                    add(f"核对事项：{role['limitation']}", NOTE)
     if not snapshot["reviews"]:
         add("未保存云端复核结果。", NOTE)
 

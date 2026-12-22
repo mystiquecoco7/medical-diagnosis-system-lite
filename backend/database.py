@@ -284,6 +284,13 @@ def init_db():
     cursor.execute("CREATE INDEX IF NOT EXISTS screening_request_doctor ON screening_requests(doctor_id, state, updated_at)")
     cursor.execute("CREATE INDEX IF NOT EXISTS screening_request_patient ON screening_requests(patient_id, updated_at)")
     cursor.execute("""
+        CREATE TABLE IF NOT EXISTS patient_links (
+            link_id TEXT PRIMARY KEY, doctor_id TEXT NOT NULL, patient_id TEXT NOT NULL,
+            state TEXT NOT NULL DEFAULT 'pending', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+            UNIQUE(doctor_id, patient_id)
+        )
+    """)
+    cursor.execute("""
         CREATE TABLE IF NOT EXISTS diagnosis_publications (
             report_id TEXT NOT NULL, version INTEGER NOT NULL, patient_id TEXT NOT NULL,
             doctor_id TEXT NOT NULL, conclusion TEXT NOT NULL, advice TEXT NOT NULL,

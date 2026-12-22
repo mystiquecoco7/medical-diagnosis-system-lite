@@ -207,24 +207,50 @@ class DiagnosisReportTests(TestCase):
             self.assertEqual(self.client.post("/api/multimodalDiagnosisSubmitTask", headers=account, json={"texts": ["示例"]}).status_code, 403)
         self.assertEqual(self.client.post("/api/clinical/admin/approve-doctor", json={"userId": pending["userId"], "verified": True}).status_code, 403)
         self.assertEqual(self.client.post('/api/clinical/requests', headers=patient_headers, json={'doctor_id':self.doctor_id,'complaint':'示例','consentAccepted':True}).status_code, 422)
-        self.assertEqual(self.client.post('/api/clinical/profile', headers=patient_headers, json={'full_name':'Patient Test','sex':'未说明','age':'45 岁'}).status_code, 200)
-        self.assertTrue(self.client.get('/api/clinical/onboarding', headers=patient_headers).json()['complete'])
-        clinician = {'full_name':'示例医师','hospital':'演示医院','department':'呼吸内科','professional_title':'主治医师','license_number':'DEMO-ONLY'}
+        profile_payload = {'full_name':'示例患者实名','sex':'女','age':'45 岁','history':'演示既往史',
+                           'account':{'contact':'patient-profile@example.invalid','region':'演示地区','description':'个人简介','note':'私人备注'}}
+        self.assertEqual(self.client.post('/api/clinical/profile', headers=patient_headers, json=profile_payload).status_code, 200)
+        onboarding = self.client.get('/api/clinical/onboarding', headers=patient_headers).json()
+        self.assertTrue(onboarding['complete'])
+        self.assertEqual(onboarding['account']['contact'], 'patient-profile@example.invalid')
+        self.assertEqual(onboarding['account']['username'], 'Patient Test')
+        own = self.client.post('/api/getUserInfo', headers=patient_headers, json={'userId':patient['userId']}).json()['userInfo']
+        self.assertEqual((own['userName'],own['displayName'],own['userAge']), ('Patient Test','示例患者实名','45 岁'))
+        self.assertEqual(own['clinicalProfile']['history'], '演示既往史')
+        other_view = self.client.post('/api/getUserInfo', json={'userId':patient['userId']}).json()['userInfo']
+        self.assertEqual(other_view['clinicalProfile'], {})
+        self.assertEqual(self.client.post('/api/searchKnownPatients', json={'query':''}).json()['data'], [])
+        clinician = {'full_name':'示例医师','hospital':'演示医院','department':'呼吸内科','professional_title':'主治医师','license_number':'DEMO-ONLY',
+                     'account':{'contact':'doctor-profile@example.invalid','age':'30'}}
         self.assertEqual(self.client.post('/api/clinical/doctor-profile', headers=patient_headers, json=clinician).status_code, 403)
         self.assertEqual(self.client.post('/api/clinical/doctor-profile', headers=pending_headers, json=clinician).status_code, 200)
         with closing(self.backend.get_db()) as conn, conn:
             conn.execute("INSERT INTO users (user_id,user_name,password,role,user_type) VALUES ('audit-admin','Audit Admin',?,'admin','admin')", (self.backend.hash_password('ExampleQA-4729'),))
         admin_headers = headers({'userId':'audit-admin'})
+        users = self.client.post('/api/admin/getUsers', headers=admin_headers, json={'keyword':'示例患者实名'}).json()['userList']
+        self.assertEqual((users[0]['userName'],users[0]['displayName'],users[0]['userAge']), ('Patient Test','示例患者实名','45 岁'))
+        self.assertNotIn('history', users[0])
         submitted = self.client.get('/api/clinical/admin/doctor-profile/' + pending['userId'], headers=admin_headers).json()['data']
         self.assertEqual(submitted['license_number'], 'DEMO-ONLY')
         self.assertEqual(self.client.post('/api/clinical/admin/approve-doctor', headers=admin_headers, json={'userId':pending['userId'],'verified':True, 'profileUpdatedAt':submitted['updated_at']}).status_code, 200)
         self.assertEqual(self.client.post('/api/clinical/doctor-profile', headers=pending_headers, json=clinician).status_code, 409)
+        self.assertEqual(self.client.post('/api/clinical/account-profile', headers=pending_headers, json={'contact':'updated-doctor@example.invalid'}).status_code, 200)
+        doctor_info = self.client.post('/api/getUserInfo', headers=pending_headers, json={'userId':pending['userId']}).json()['userInfo']
+        self.assertEqual((doctor_info['displayName'],doctor_info['department'],doctor_info['userContact']), ('示例医师','呼吸内科','updated-doctor@example.invalid'))
         created = self.client.post("/api/clinical/requests", headers=patient_headers, json={"doctor_id": self.doctor_id, "complaint": "否认发热、咳嗽，不伴有胸痛。", "consentAccepted": True}).json()
         request_id = created["request_id"]
+        profile_payload.update(age='46 岁',history='更新的健康史')
+        self.assertEqual(self.client.post('/api/clinical/profile', headers=patient_headers, json=profile_payload).status_code, 200)
+        accessible = self.client.post('/api/searchKnownPatients',json={'query':''}).json()['data']
+        self.assertEqual((accessible[0]['patient_id'],accessible[0]['age'],accessible[0]['history']), (patient['userId'],'46 岁','更新的健康史'))
+        self.assertEqual(self.client.post('/api/searchKnownPatients',json={'query':'Patient Test'}).json()['data'][0]['patient_id'],patient['userId'])
         detail = self.client.get(f"/api/clinical/requests/{request_id}").json()["data"]
-        result = self.submit(texts=[detail["complaint"]], requestId=request_id)
+        self.assertEqual(detail['patient']['age'], '46 岁')
+        result = self.submit(texts=[detail["complaint"]], requestId=request_id, patient_name='旧表单姓名', patient_age='30', patient_history='旧资料')
         report_id = result["taskId"]
         self.assertEqual(result["data"]["assigned_patient_id"], patient["userId"])
+        report = result['data']['report_data']
+        self.assertEqual((report['patient_name'],report['patient_age'],report['patient_history']), ('示例患者实名','46 岁','更新的健康史'))
         symptoms = [card for card in result["data"]["evidence"] if card["title"] in ("发热", "咳嗽", "胸痛")]
         self.assertEqual(len(symptoms), 3)
         self.assertTrue(all(card["value"] == "疑似否认" for card in symptoms))
@@ -232,8 +258,10 @@ class DiagnosisReportTests(TestCase):
         body = {"reportId": report_id, "mode": "quick", "consentAccepted": True}
         self.assertEqual(self.client.post("/api/reviewDiagnosisReport", json=body).status_code, 403)
         self.assertEqual(self.client.post(f"/api/clinical/requests/{request_id}/consent", headers=patient_headers, json={"cloudConsent": True}).status_code, 200)
-        with patch.object(self.backend.llm_brain, "review_evidence", return_value={"status": "completed", "results": [], "elapsed_ms": 1, "calls": 1}):
+        with patch.object(self.backend.llm_brain, "review_evidence", return_value={"status": "completed", "results": [], "elapsed_ms": 1, "calls": 1}) as review:
             self.assertEqual(self.client.post("/api/reviewDiagnosisReport", json=body).status_code, 200)
+            self.assertNotIn('更新的健康史', str(review.call_args.args[0]))
+            self.assertNotIn('示例患者实名', str(review.call_args.args[0]))
         self.assertEqual(self.client.post(f"/api/clinical/requests/{request_id}/consent", headers=patient_headers, json={"cloudConsent": False}).status_code, 200)
         self.assertEqual(self.client.post("/api/reviewDiagnosisReport", json=body).status_code, 403)
         self.assertEqual(self.client.post("/api/multimodalDiagnosisSubmitTask", json={"texts": ["示例"], "requestId": request_id}).status_code, 409)
@@ -241,6 +269,8 @@ class DiagnosisReportTests(TestCase):
         self.assertEqual(release.status_code, 200, release.text)
         self.assertEqual(self.client.get("/api/clinical/requests", headers=patient_headers).json()["data"][0]["state"], "published")
         self.assertEqual(self.client.get("/api/clinical/published", headers=patient_headers).json()["data"][0]["conclusion"], "已复核")
+        record = self.client.post('/api/getMedicalRecords', headers=patient_headers, json={}).json()['medicalRecords'][0]
+        self.assertEqual(record['patientName'],'示例患者实名')
 
     def test_image_confirmation_and_uncompressed_dicom_preview(self):
         import numpy as np
@@ -355,6 +385,21 @@ class DiagnosisReportTests(TestCase):
             self.assertEqual(partial["status"], "partial")
             self.assertEqual(partial["results"][-1]["status"], "skipped")
             self.assertEqual(call.call_count, 2)
+
+    def test_cloud_paragraphs_have_valid_evidence_references(self):
+        agent = MedicalAgentBrain(api_key="test-only")
+        evidence = [{"id": "I1", "kind": "image"}, {"id": "T1", "kind": "text"}]
+        response = {"paragraphs": [
+            {"title": "模型输出", "text": "请由医生核对模型分数。", "evidence_ids": ["I1"]},
+            {"title": "主诉", "text": "核对主诉中的症状。", "evidence_ids": ["T1"]},
+            {"title": "无效引用", "text": "无效引用不应显示。", "evidence_ids": ["missing"]},
+        ], "limitation": "核对原片和主诉"}
+        with patch.object(agent, "_call_llm", return_value=json.dumps(response)):
+            result = agent.review_evidence(evidence, "quick")
+        role = result["results"][0]
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual([p["evidence_ids"] for p in role["paragraphs"]], [["I1"], ["T1"]])
+        self.assertEqual(role["evidence_ids"], ["I1", "T1"])
 
     def test_review_job_stream_resumes_and_reuses_the_completed_result(self):
         report_id = self.submit(texts=["否认发热，伴咳嗽"])["taskId"]

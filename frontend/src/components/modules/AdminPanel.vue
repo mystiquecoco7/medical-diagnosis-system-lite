@@ -374,7 +374,8 @@ export default {
           <div v-loading="userLoading" element-loading-text="加载用户列表...">
             <el-table :data="userList" border stripe style="width: 100%;" max-height="55vh">
               <el-table-column prop="userId" label="用户ID" width="120" />
-              <el-table-column prop="userName" label="用户名" width="100" />
+              <el-table-column prop="userName" label="登录账号" width="115" />
+              <el-table-column prop="displayName" label="个人姓名" width="115" />
               <el-table-column prop="role" label="角色" width="115">
                 <template #default="scope">
                   <el-tag v-if="scope.row.role === 'doctor'" type="success">医生</el-tag>
@@ -385,7 +386,7 @@ export default {
               </el-table-column>
               <el-table-column prop="userSex" label="性别" width="60" />
               <el-table-column prop="userAge" label="年龄" width="60" />
-              <el-table-column prop="userFrom" label="来源" width="120" />
+              <el-table-column prop="userFrom" label="机构 / 地区" width="120" />
               <el-table-column prop="userContact" label="联系方式" width="130" />
               <el-table-column prop="department" label="科室" width="100" />
               <el-table-column label="状态" width="90">

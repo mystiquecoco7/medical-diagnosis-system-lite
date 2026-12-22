@@ -19,7 +19,7 @@ const router = createRouter({
           path: 'AccountSetup',
           name: 'AccountSetup',
           component: () => import('@/components/modules/AccountSetup.vue'),
-          meta: { title: '完善个人资料 - MMADS', roles: ['patient', 'doctor', 'doctor_pending'] }
+          meta: { title: '完善个人资料 - MMADS', roles: ['patient', 'doctor', 'doctor_pending', 'admin'] }
         },
         {
           path: 'ClinicalWorkspace',

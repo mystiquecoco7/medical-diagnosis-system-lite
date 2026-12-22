@@ -28,4 +28,22 @@ describe('evidence workbench', () => {
     await deep.trigger('click');
     expect(view.emitted('review')).toEqual([['deep']]);
   });
+
+  it('uses one button per mode and switches saved reviews without a new cloud call', async () => {
+    const quick = {status:'completed', results: [{role:'快速摘要',status:'completed',summary:'摘要',limitation:'核对体温',evidence_ids:['T1']}]};
+    const deep = {status:'completed', results: [{role:'文本角色',status:'completed',limitation:'核对原文', paragraphs:[{title:'症状说明',text:'主诉否认发热。',evidence_ids:['T1']}]}]};
+    const view = render({cloudAvailable:true, savedReviews:{quick,deep}, review:deep, reviewMode:'deep'});
+    const buttons = view.findAll('.review-actions button');
+    expect(buttons.map(button => button.text())).toEqual(['查看快速摘要','查看三角色会诊']);
+    expect(view.text()).toContain('三角色会诊 · 分析已完成');
+    expect(view.get('.review-paragraph').text()).toContain('T1 发热');
+    await view.get('.review-paragraph .reference').trigger('click');
+    expect(view.get('mark').text()).toBe('发热');
+    await buttons[0].trigger('click');
+    expect(view.emitted('view-review')).toEqual([['quick']]);
+    expect(view.emitted('review')).toBeUndefined();
+    await view.setProps({pendingMode:'quick'});
+    expect(view.findAll('.review-actions button').every(button => button.element.disabled)).toBe(true);
+    expect(view.find('.review-results').exists()).toBe(false);
+  });
 });

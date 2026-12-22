@@ -68,7 +68,7 @@ def run(dataset, limit, cloud_mode):
                  'profileUpdatedAt': credentials['updated_at']}, admin)
             doctor_info, doctor = login('Smoke Doctor')
             assert doctor_info['role'] == 'doctor' and not doctor_info['needsProfile']
-            post('clinical/profile', {'full_name': 'Smoke Patient', 'sex': '未说明', 'age': '45 岁'}, patient)
+            post('clinical/profile', {'full_name': 'Smoke Patient', 'sex': '男', 'age': '45 岁'}, patient)
             patient_info, patient = login('Smoke Patient')
             assert patient_info['role'] == 'patient' and not patient_info['needsProfile']
             assert client.get('/api/clinical/onboarding', headers=patient).json()['complete']
@@ -108,6 +108,7 @@ def run(dataset, limit, cloud_mode):
                         events = [json.loads(line[5:]) for line in stream.text.splitlines() if line.startswith('data:')]
                         response = events[-1]['result']
                         print('CLOUD', response['status'], 'calls=', response.get('calls'), 'elapsed_ms=', response.get('elapsed_ms'), flush=True)
+                        print('CLOUD_PARAGRAPHS', [len(role.get('paragraphs', [])) for role in response.get('results', [])], flush=True)
                         cloud_ok = response['status'] == 'completed'
                         if cloud_ok:
                             cached = post('reviewDiagnosisReport', body, doctor)['data']

@@ -76,7 +76,7 @@ async function submit() {
           <label for="register-username">用户名
             <input id="register-username" v-model="form.userName" autocomplete="username" maxlength="60" required />
           </label>
-          <label for="register-contact">联系方式 <small>选填，可用于登录</small>
+          <label for="register-contact">联系方式 <small>选填，用于联系</small>
             <input id="register-contact" v-model="form.userContact" autocomplete="off" placeholder="邮箱或电话" maxlength="120" />
           </label>
           <label v-if="form.role === 'doctor'" for="register-department">科室 <small>选填</small>

@@ -38,9 +38,20 @@ export default
         chestConfirmed: false,
         requestId: '',
         requestProcessed: false,
+        intakeReportId: '',
+        recentReport: null,
         selectedPatientId: '',
         patientLookup: '',
         patientHistory: '',
+        patientPickerVisible: false,
+        pickerPurpose: 'intake',
+        pickerQuery: '',
+        pickerPatients: [],
+        pickerLoading: false,
+        pickerError: '',
+        inviteAccount: '',
+        inviteMessage: '',
+        inviteSending: false,
         md_text_language:'zh',
         text_table: [],  
         md_analyzing: false,
@@ -55,6 +66,8 @@ export default
         evidenceWarning: '',
         localElapsed: 0,
         cloudAvailable: false,
+        cloudConfigured: null,
+        cloudAuthorized: null,
         reviewResult: null,
         reviewMode: '',
         savedReviews: {},
@@ -72,6 +85,7 @@ export default
         reportHistoryTotal: 0,
         openingReportId: '',
         linkPatientId: '',
+        linkPatientName: '',
         linkConfirmed: false,
         linkSaving: false,
         doctorConclusion: '',
@@ -124,10 +138,11 @@ export default
             if (!info || res.data.code !== 0) return;
             // role is the server's permission field; userType is the editable profile type.
             this.md_userRole = info.role || '';
-            this.md_doctor_name = info.userName || '';
-            this.md_doctor_hospital = info.userFrom || '';
+            this.md_doctor_name = info.displayName || info.userName || '';
+            this.md_doctor_hospital = info.clinicalProfile?.hospital || info.userFrom || '';
             this.md_doctor_phone = info.userContact || '';
             this.md_doctor_department = info.department || '';
+            if (this.md_userRole === 'doctor') this.loadRecentReport();
         }).catch(() => {
             this.md_userRole = '';
         });
@@ -212,12 +227,60 @@ export default
         }
     },
 
-    async lookupPatients(query, callback) {
-        if (query.trim().length < 2) return callback([]);
+    async loadRecentReport() {
         try {
-            const {data} = await searchKnownPatients(query);
-            callback(data.data.map(patient => ({...patient, value: patient.patient_name})));
-        } catch { callback([]); }
+            const {data} = await getDiagnosisReports({page:1,limit:1,query:'',state:'all'});
+            if (!this.intakeReportId) this.recentReport = data.data?.[0] || null;
+        } catch { /* Historical results remain accessible through report history. */ }
+    },
+
+    openSavedReport(reportId) {
+        if (!reportId) return;
+        if (this.evidenceReport?.report_id === reportId) {
+            this.md_fullReportVisible = false;
+            this.md_resultFormVisible = true;
+        } else this.openHistoricalEvidence(reportId);
+    },
+
+    async openPatientPicker(purpose = 'intake') {
+        this.pickerPurpose = purpose;
+        this.pickerQuery = '';
+        this.pickerError = '';
+        this.inviteMessage = '';
+        this.inviteAccount = '';
+        this.patientPickerVisible = true;
+        await this.loadPickerPatients();
+    },
+
+    async loadPickerPatients() {
+        this.pickerLoading = true;
+        this.pickerError = '';
+        try {
+            const {data} = await searchKnownPatients(this.pickerQuery.trim());
+            this.pickerPatients = data.data || [];
+        } catch (err) { this.pickerPatients=[]; this.pickerError=err.response?.data?.detail || '无法加载患者列表'; }
+        finally { this.pickerLoading=false; }
+    },
+
+    choosePickerPatient(patient) {
+        if (this.pickerPurpose === 'publish') {
+            this.linkPatientId = patient.patient_id;
+            this.linkPatientName = patient.full_name || patient.patient_name;
+            this.linkConfirmed = false;
+        } else this.selectPatient(patient);
+        this.patientPickerVisible = false;
+    },
+
+    async sendPatientInvite() {
+        if (!this.inviteAccount.trim() || this.inviteSending) return;
+        this.inviteSending = true;
+        this.pickerError = '';
+        try {
+            const {data} = await clinicalPost('patient-links',{account:this.inviteAccount.trim()});
+            this.inviteMessage = data.state === 'approved' ? '该患者已关联，请刷新列表选择。' : '申请已发送。请患者登录「我的检查」，点击同意关联，然后刷新列表。';
+            await this.loadPickerPatients();
+        } catch (err) { this.pickerError = err.response?.data?.detail || '发送关联申请失败'; }
+        finally { this.inviteSending = false; }
     },
 
     selectPatient(patient) {
@@ -227,22 +290,18 @@ export default
         this.md_patient_sex = patient.sex || '';
         this.md_patient_age = patient.age || '';
         this.patientHistory = patient.history || '';
-    },
-
-    clearPatientSelection(value) {
-        if (this.selectedPatientId && value !== this.md_patient_name) {
-            this.selectedPatientId = '';
-            this.md_patient_name = '';
-            this.md_patient_sex = '';
-            this.md_patient_age = '';
-            this.patientHistory = '';
-        }
+        this.chestConfirmed = false;
     },
 
     resetIntake() {
         this.requestId = '';
         this.requestProcessed = false;
-        this.clearPatientSelection('');
+        this.intakeReportId = '';
+        this.selectedPatientId = '';
+        this.md_patient_name = '';
+        this.md_patient_sex = '';
+        this.md_patient_age = '';
+        this.patientHistory = '';
         this.patientLookup = '';
         this.md_input = '';
         this.text_table = [];
@@ -253,6 +312,7 @@ export default
         try {
             const {data} = await clinicalGet('requests/' + encodeURIComponent(id));
             const entry = data.data;
+            this.resetIntake();
             this.requestId = entry.request_id;
             this.requestProcessed = false;
             this.selectPatient(entry.patient);
@@ -269,6 +329,7 @@ export default
     },
     
     getResult() {
+        if (this.intakeReportId) { this.openSavedReport(this.intakeReportId); return; }
         if (this.md_analyzing || this.imageReading || this.pendingMode || this.requestProcessed) return;
         if (this.md_userRole !== 'doctor') {
             this.$message.warning('胸片筛查由已审核医师完成');
@@ -294,6 +355,7 @@ export default
             patient_name: this.md_patient_name || '待填写',
             patient_sex: this.md_patient_sex || '待填写',
             patient_age: this.md_patient_age || '待填写',
+            patient_history: this.patientHistory,
             patientId: this.selectedPatientId,
             requestId: this.requestId,
             confirmedChestXray: this.chestConfirmed,
@@ -313,6 +375,8 @@ export default
             this.evidenceWarning = data.evidence_warning || '';
             this.localElapsed = data.elapsed_ms || 0;
             this.cloudAvailable = data.cloud_available === true;
+            this.cloudConfigured = data.cloud_configured ?? null;
+            this.cloudAuthorized = data.cloud_authorized ?? null;
             this.stopReviewStream();
             this.reviewResult = null;
             this.reviewMode = '';
@@ -323,13 +387,16 @@ export default
                 this.md_reportData = data.report_data;
                 this.evidenceReport = data.report_data;
                 this.linkPatientId = data.assigned_patient_id || '';
+                this.linkPatientName = data.assigned_patient_id ? data.report_data.patient_name : '';
                 this.linkConfirmed = false;
                 this.doctorConclusion = '';
                 this.doctorAdvice = '';
                 this.publication = null;
                 this.linkedRecord = null;
                 this.canAssociate = true;
-                this.requestProcessed = !!this.requestId;
+                this.requestProcessed = true;
+                this.intakeReportId = data.report_data.report_id;
+                this.recentReport = {report_id: data.report_data.report_id, patient_name:data.report_data.patient_name, created_at:data.report_data.created_at};
             }
             
             // 显示弹窗
@@ -343,6 +410,7 @@ export default
     },  
 
     viewFullReport() {
+        this.md_resultFormVisible = false;
         this.md_fullReportVisible = true;
     },
     
@@ -360,9 +428,12 @@ export default
         }
     },
     async requestEvidenceReview(mode) {
-        if (this.pendingMode || !this.cloudAvailable || !this.evidenceReport?.report_id) return;
+        if (this.pendingMode || this.reviewReconnectMode || !this.cloudAvailable || !this.evidenceReport?.report_id) return;
+        if (this.savedReviews[mode]) { this.viewSavedReview(mode); return; }
         const reportId = this.evidenceReport.report_id;
         this.pendingMode = mode;
+        this.reviewMode = mode;
+        this.reviewResult = null;
         this.reviewStage = '';
         this.reviewReconnectMode = '';
         try {
@@ -373,6 +444,7 @@ export default
         } catch (err) {
             if (this.evidenceReport?.report_id !== reportId) return;
             this.pendingMode = '';
+            this.reviewResult = {status: 'unavailable', results: []};
             this.$message.error(err.response?.data?.detail || '云端暂不可用，已保留本地证据');
         }
     },
@@ -380,9 +452,10 @@ export default
         const running = state.status === 'running';
         this.pendingMode = running ? mode : '';
         this.reviewStage = state.stage || '';
+        this.reviewMode = mode;
         if (!running) {
+            this.reviewReconnectMode = '';
             this.reviewResult = state.result || {status: state.status, results: []};
-            this.reviewMode = mode;
             if (state.status === 'completed') this.savedReviews[mode] = this.reviewResult;
         }
     },
@@ -394,8 +467,12 @@ export default
         this.reviewReconnectMode = '';
         try {
             await followDiagnosisReview(reportId, mode, controller.signal, state => {
-                if (!controller.signal.aborted) this.applyReviewState(mode, state);
+                if (!controller.signal.aborted && this.reviewController === controller && this.evidenceReport?.report_id === reportId) this.applyReviewState(mode, state);
             });
+            if (!controller.signal.aborted && this.reviewController === controller && this.pendingMode === mode) {
+                this.pendingMode = '';
+                this.reviewReconnectMode = mode;
+            }
         } catch {
             if (!controller.signal.aborted) {
                 this.pendingMode = '';
@@ -445,6 +522,7 @@ export default
             this.md_reportData = snapshot.report_data;
             this.publication = snapshot.publication || null;
             this.linkPatientId = snapshot.publication?.patient_id || snapshot.assigned_patient_id || '';
+            this.linkPatientName = this.linkPatientId ? snapshot.report_data.patient_name : '';
             this.linkConfirmed = false;
             this.doctorConclusion = snapshot.publication?.conclusion || '';
             this.doctorAdvice = snapshot.publication?.advice || '';
@@ -455,6 +533,8 @@ export default
             this.evidenceWarning = snapshot.evidence_warning;
             this.localElapsed = snapshot.elapsed_ms;
             this.cloudAvailable = snapshot.cloud_available;
+            this.cloudConfigured = snapshot.cloud_configured ?? null;
+            this.cloudAuthorized = snapshot.cloud_authorized ?? null;
             this.reviewResult = snapshot.review;
             this.savedReviews = snapshot.reviews;
             this.reviewMode = snapshot.reviews.deep ? 'deep' : snapshot.reviews.quick ? 'quick' : '';
@@ -476,22 +556,9 @@ export default
         }
     },
     viewSavedReview(mode) {
+        if (this.pendingMode || !this.savedReviews[mode]) return;
         this.reviewMode = mode;
         this.reviewResult = this.savedReviews[mode];
-    },
-    async suggestPatients(query, showSuggestions) {
-        const text = query.trim();
-        if (text.length < 2) {
-            showSuggestions([]);
-            return;
-        }
-        try {
-            const {data} = await searchKnownPatients(text);
-            if (this.linkPatientId.trim() !== text) return;
-            showSuggestions(data.data.map(patient => ({...patient, value: patient.patient_id})));
-        } catch {
-            showSuggestions([]);
-        }
     },
     async linkReport() {
         if (!this.linkPatientId.trim() || !this.linkConfirmed || !this.doctorConclusion.trim() || this.linkSaving) return;
@@ -599,13 +666,13 @@ beforeUnmount() {
 
                 <div class="patient-info" aria-label="患者基本信息">
                   <div class="patient-lookup">
-                    <label>已授权患者</label>
-                    <el-autocomplete v-model="patientLookup" placeholder="搜索姓名或编号，也可先创建未关联草稿"
-                      :fetch-suggestions="lookupPatients" :trigger-on-focus="false" clearable :disabled="!!requestId"
-                      @select="selectPatient" @input="clearPatientSelection" @clear="clearPatientSelection('')" />
+                    <label>选择患者 · 一键填入档案</label>
+                    <el-button type="primary" plain :disabled="!!selectedPatientId || !!requestId || md_analyzing || md_userRole !== 'doctor'" @click="openPatientPicker('intake')">{{ selectedPatientId ? `已选择：${patientLookup}` : '选择患者 / 发起关联' }}</el-button>
+                    <small v-if="!selectedPatientId && !requestId">可从已关联患者中选择，或输入患者账号发起关联申请。</small>
                     <small v-if="requestId">已载入患者提交的检查请求</small>
+                    <small v-else-if="selectedPatientId">已自动填写患者姓名、性别、年龄和健康史。</small>
+                    <el-button v-if="selectedPatientId && !requestId" link type="primary" :disabled="md_analyzing || imageReading" @click="resetIntake">更换患者（清空本次填写）</el-button>
                     <el-button v-if="requestProcessed" link type="primary" @click="resetIntake">开始新检查</el-button>
-                    <small v-if="patientHistory">患者档案：{{ patientHistory }}</small>
                   </div>
                   <div class="patient-field patient-field-name">
                     <label for="screening-patient-name">患者姓名</label>
@@ -615,7 +682,7 @@ beforeUnmount() {
                   <div class="patient-field">
                     <label for="screening-patient-sex">性别</label>
                     <el-select id="screening-patient-sex" v-model="md_patient_sex"
-                      class="patient-field-control" placeholder="请选择" size="large" aria-label="性别">
+                      class="patient-field-control" placeholder="请选择" size="large" aria-label="性别" :disabled="!!selectedPatientId">
                       <el-option label="男" value="男" />
                       <el-option label="女" value="女" />
                     </el-select>
@@ -623,7 +690,12 @@ beforeUnmount() {
                   <div class="patient-field">
                     <label for="screening-patient-age">年龄</label>
                     <el-input id="screening-patient-age" v-model="md_patient_age"
-                      class="patient-field-control" placeholder="请输入年龄" size="large" />
+                      class="patient-field-control" placeholder="请输入年龄" size="large" :disabled="!!selectedPatientId" />
+                  </div>
+                  <div class="patient-lookup">
+                    <label for="screening-patient-history">既往病史 / 过敏史</label>
+                    <el-input id="screening-patient-history" v-model="patientHistory" type="textarea" :rows="2" maxlength="2000"
+                      :readonly="!!selectedPatientId" placeholder="选择患者后自动带入，或由医师填写临时档案" />
                   </div>
                 </div>
 
@@ -677,8 +749,8 @@ beforeUnmount() {
                       <el-checkbox v-model="chestConfirmed">已核对胸片类型、清晰度和患者归属</el-checkbox>
                     </div>
                     <el-button class="image-analyze-button" type="primary" size="large" :loading="md_analyzing"
-                      :disabled="imageReading || requestProcessed || !!pendingMode || md_userRole !== 'doctor' || (!!md_img_base64String && (!imageQuality || !chestConfirmed))" @click="getResult">
-                      <el-icon><Promotion /></el-icon>一键分析
+                      :disabled="!intakeReportId && (imageReading || !!pendingMode || md_userRole !== 'doctor' || (!!md_img_base64String && (!imageQuality || !chestConfirmed)))" @click="getResult">
+                      <el-icon><Promotion /></el-icon>{{ intakeReportId ? '查看本次分析结果' : '一键分析' }}
                     </el-button>
                   </div>
                   <div class="image-source-preview" :class="{ 'has-image': md_img_base64String }">
@@ -695,7 +767,25 @@ beforeUnmount() {
     </el-container>
 
     <ChestImageCamera v-if="cameraVisible" @close="cameraVisible = false" @capture="useCameraImage" />
-    <el-button class="screening-history" plain @click="openReportHistory">历史报告</el-button>
+    <div class="screening-history"><el-button v-if="recentReport" type="primary" plain @click="openSavedReport(recentReport.report_id)">最近分析结果</el-button><el-button plain @click="openReportHistory">历史报告</el-button></div>
+    <el-dialog v-model="patientPickerVisible" title="选择与关联患者" width="min(680px,95vw)" append-to-body>
+      <div class="picker-search">
+        <el-input v-model="pickerQuery" placeholder="搜索姓名、账号名或患者编号" clearable @keyup.enter="loadPickerPatients" @clear="loadPickerPatients" />
+        <el-button type="primary" :loading="pickerLoading" @click="loadPickerPatients">搜索 / 刷新</el-button>
+      </div>
+      <p v-if="pickerError" role="alert" class="picker-error">{{ pickerError }}</p>
+      <p v-if="!pickerLoading && !pickerPatients.length">未找到已关联患者。可在下方发送关联申请，或让患者从「我的检查」提交检查资料。</p>
+      <div class="picker-list" v-loading="pickerLoading">
+        <button v-for="patient in pickerPatients" :key="patient.patient_id" type="button" @click="choosePickerPatient(patient)">
+          <strong>{{ patient.patient_name }}</strong><span>{{ patient.username || patient.patient_id }} · {{ patient.sex || '待填写' }} · {{ patient.age || '待填写' }}</span><b>一键填入</b>
+        </button>
+      </div>
+      <section class="picker-invite">
+        <h4>关联新患者</h4><p>输入患者登录账号或 患者编号，由患者本人同意后即可读取健康档案并发布报告。</p>
+        <div class="picker-search"><el-input v-model="inviteAccount" placeholder="患者登录账号或编号" maxlength="128" @keyup.enter="sendPatientInvite" /><el-button :loading="inviteSending" :disabled="!inviteAccount.trim()" @click="sendPatientInvite">发送关联申请</el-button></div>
+        <p v-if="inviteMessage" role="status">{{ inviteMessage }}</p>
+      </section>
+    </el-dialog>
     <el-dialog v-model="reportHistoryVisible" title="历史报告" width="min(920px, 96vw)">
       <form class="history-filters" @submit.prevent="loadReportHistory()">
         <el-input v-model="reportHistoryQuery" clearable maxlength="100" aria-label="搜索报告" placeholder="患者姓名或报告编号" :disabled="reportHistoryLoading" @clear="loadReportHistory()" />
@@ -736,10 +826,16 @@ beforeUnmount() {
         :image="submittedImage"
         :image-info="evidenceReport.image_info"
         :heatmap="evidenceReport.heatmap_image"
+        :candidate-image="evidenceReport.candidate_image || ''"
+        :attention-image="evidenceReport.attention_image || ''"
         :complaint="evidenceReport.symptoms_text"
+        :patient-history="evidenceReport.patient_history || ''"
         :warning="evidenceWarning"
         :elapsed="localElapsed"
         :cloud-available="cloudAvailable"
+        :cloud-configured="cloudConfigured"
+        :cloud-authorized="cloudAuthorized"
+        :publication="publication"
         :review="reviewResult"
         :review-mode="reviewMode"
         :saved-reviews="savedReviews"
@@ -752,15 +848,16 @@ beforeUnmount() {
       />
       <template #footer>
         <el-button @click="md_resultFormVisible=false">关闭</el-button>
-        <el-button v-if="evidenceReport" type="primary" @click="viewFullReport">查看报告草稿</el-button>
+        <el-button v-if="evidenceReport" type="primary" @click="viewFullReport">{{ publication ? '查看正式报告' : '填写医师结论并发布' }}</el-button>
       </template>
     </el-dialog>
 
-<el-dialog v-model="md_fullReportVisible" title="诊断报告" width="85%" :close-on-click-modal="false">
+<el-dialog v-model="md_fullReportVisible" :title="publication ? '正式报告' : '筛查报告草稿'" width="85%" :close-on-click-modal="false">
     <div id="report-content" style="padding: 30px; background: white; font-family: '宋体', serif; max-height: 70vh; overflow-y: auto;">
         <!-- 报告头部 -->
         <div style="text-align: center; border-bottom: 2px solid #333; padding-bottom: 15px;">
-            <h2 style="margin: 0;">智能多模态辅助诊疗系统 - 诊断报告</h2>
+            <h2 style="margin: 0;">{{ publication ? '医师正式报告' : 'AI 辅助筛查报告（草稿）' }}</h2>
+            <p>{{ publication ? `已发布第 ${publication.version} 版` : '尚未发布，医生确认结论后患者方可查看' }}</p>
             <p style="color: #666; margin: 5px 0;">
                 报告编号: {{ md_reportData.report_id }} | 
                 生成时间: {{ md_reportData.created_at }}
@@ -809,20 +906,20 @@ beforeUnmount() {
         <div style="margin: 15px 0; border: 1px solid #ddd; padding: 15px; border-radius: 6px;">
             <h4 style="margin-top: 0;">2. 症状描述解析</h4>
             <p><strong>主诉：</strong>{{ md_reportData.symptoms_text }}</p>
+            <p v-if="md_reportData.patient_history" style="white-space: pre-wrap"><strong>患者健康史：</strong>{{ md_reportData.patient_history }}</p>
             <p><strong>提取症状：</strong>{{ md_reportData.extracted_symptoms }}</p>
         </div>
         
         <!-- 3. 诊断结论 -->
         <div style="margin: 15px 0; border: 1px solid #ddd; padding: 15px; border-radius: 6px; background: #f0f7ff;">
-            <h4 style="margin-top: 0;">3. 诊断结论</h4>
-            <p><strong>初步诊断：</strong>{{ md_reportData.initial_diagnosis }}</p>
+            <h4 style="margin-top: 0;">3. AI 筛查记录</h4>
             <p><strong>本地摘要：</strong>{{ md_reportData.final_diagnosis }}</p>
             <p><strong>严重程度：</strong>
                 <el-tag :type="md_reportData.severity === 'HIGH' ? 'danger' : md_reportData.severity === 'MEDIUM' ? 'warning' : 'info'">
                     {{ md_reportData.severity_display || md_reportData.severity }}
                 </el-tag>
             </p>
-            <p><strong>诊断依据：</strong>{{ md_reportData.reasoning }}</p>
+            <p><strong>筛查依据：</strong>{{ md_reportData.reasoning }}</p>
         </div>
         
         <!-- 4. 处理建议 -->
@@ -835,19 +932,17 @@ beforeUnmount() {
         
         <section class="record-link" aria-label="人工复核与发布">
             <h4>医师复核与发布</h4>
+            <div v-if="publication" class="published-conclusion">
+              <p><strong>已发布结论：</strong>{{ publication.conclusion }}</p>
+              <p><strong>医师建议：</strong>{{ publication.advice || '未填写' }}</p>
+            </div>
             <p v-if="linkedRecord">
                 <router-link :to="{name: 'MedicalRecordInner', query: {medrecId: linkedRecord.medrec_id}}">打开已关联病历</router-link>
             </p>
             <template v-if="canAssociate">
                 <p v-if="publication">已发布第 {{ publication.version }} 版，修订会保留历史版本。</p>
-                <el-autocomplete v-model="linkPatientId" aria-label="患者姓名或账号编号"
-                  placeholder="选择已授权患者或输入账号编号" :disabled="!!publication || !!md_reportData.assigned_patient_id"
-                  :fetch-suggestions="suggestPatients" :trigger-on-focus="false" clearable maxlength="100"
-                  @update:model-value="linkConfirmed = false">
-                    <template #default="{ item }">
-                        <strong>{{ item.patient_name }}</strong> <small>{{ item.patient_id }}</small>
-                    </template>
-                </el-autocomplete>
+                <p v-if="linkPatientId"><strong>关联患者：</strong>{{ linkPatientName || md_reportData.patient_name }}（{{ linkPatientId }}）</p>
+                <el-button v-if="!publication && !md_reportData.assigned_patient_id" type="primary" plain @click="openPatientPicker('publish')">{{ linkPatientId ? '更换关联患者' : '选择关联患者' }}</el-button>
                 <label>医师确认结论</label>
                 <el-input v-model="doctorConclusion" type="textarea" :rows="3" maxlength="4000" placeholder="人工核对后填写正式结论" @input="linkConfirmed=false" />
                 <label>医师建议</label>
@@ -865,7 +960,7 @@ beforeUnmount() {
     </div>
     
     <template #footer>
-        <el-button @click="md_fullReportVisible=false">关闭</el-button>
+        <el-button @click="md_fullReportVisible=false; md_resultFormVisible=true">返回分析结果</el-button>
         <el-button type="primary" @click="exportPDF()">📥 导出PDF</el-button>
     </template>
 </el-dialog>

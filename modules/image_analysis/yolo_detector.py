@@ -43,12 +43,14 @@ class PneumoniaDetector:
         
         try:
             # 2. 仅执行一次推理
-            results = self.model(image_path, conf=conf)
+            # Preserve the regular threshold and retain a separate low-confidence tier.
+            results = self.model(image_path, conf=min(conf, 0.15), verbose=False)
         except Exception as e:
             medical_log(f"❌ YOLO神经网络推理崩溃: {e}", "error")
             return {"status": "failed", "boxes": [], "count": 0, "annotated_image": ""}
         
         boxes = []
+        candidates = []
         for r in results:
             if r.boxes is not None:
                 for box in r.boxes:
@@ -56,30 +58,39 @@ class PneumoniaDetector:
                     x1, y1, x2, y2 = int(xyxy[0]), int(xyxy[1]), int(xyxy[2]), int(xyxy[3])
                     confidence = float(box.conf[0].cpu().numpy())
                     
-                    boxes.append({
+                    region = {
                         "x1": x1,
                         "y1": y1,
                         "x2": x2,
                         "y2": y2,
                         "confidence": confidence
-                    })
-                    
-                    # 3. 实时在内存中绘制标注框
-                    cv2.rectangle(img, (x1, y1), (x2, y2), (0, 255, 0), 2)
-                    text_y = max(y1 - 10, 20)  # 防止文字被顶部截断
-                    cv2.putText(img, f"Pneumonia {confidence:.2f}", (x1, text_y),
-                                cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 1, cv2.LINE_AA)
-        
-        # 4. 一步到位转为 Base64
-        encoded, buffer = cv2.imencode('.png', img)
-        annotated_image = f"data:image/png;base64,{base64.b64encode(buffer).decode('utf-8')}" if encoded else ""
+                    }
+                    (boxes if confidence >= conf else candidates).append(region)
         
         return {
             "status": "completed",
             "boxes": boxes,
             "count": len(boxes),
-            "annotated_image": annotated_image
+            "annotated_image": self.draw_regions(img, boxes),
+            "candidate_boxes": candidates,
+            "candidate_image": self.draw_regions(img, candidates, low_confidence=True),
         }
+
+    @staticmethod
+    def draw_regions(image, boxes, low_confidence=False):
+        if not boxes:
+            return ""
+        h, w = image.shape[:2]
+        scale = min(1.0, 1024 / max(h, w))
+        preview = cv2.resize(image, (max(1, round(w*scale)), max(1, round(h*scale)))) if scale < 1 else image.copy()
+        color = (35, 180, 255) if low_confidence else (40, 230, 40)
+        for box in boxes:
+            x1, y1, x2, y2 = [round(box[key]*scale) for key in ('x1','y1','x2','y2')]
+            cv2.rectangle(preview, (x1,y1), (x2,y2), color, 2)
+            label = f"Candidate {box['confidence']:.2f}" if low_confidence else f"YOLO {box['confidence']:.2f}"
+            cv2.putText(preview, label, (x1, max(18,y1-7)), cv2.FONT_HERSHEY_SIMPLEX, .5, color, 1, cv2.LINE_AA)
+        encoded, buffer = cv2.imencode('.png', preview)
+        return f"data:image/png;base64,{base64.b64encode(buffer).decode('utf-8')}" if encoded else ""
     def generate_heatmap_from_boxes(self, image_path, boxes):
         """根据YOLO检测框生成热力图"""
         import numpy as np

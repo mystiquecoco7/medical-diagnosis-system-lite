@@ -17,10 +17,13 @@ const error = ref('');
 const doctors = ref([]);
 const requests = ref([]);
 const reports = ref([]);
+const patientLinks = ref([]);
+const linkAccount = ref('');
+const linkBusy = ref(false);
 const historyPatient = ref('');
 const comparison = ref([]);
 const selectedReports = ref([]);
-const requestLabels = {submitted: '待医生分析', draft: '待医师复核', published: '报告已发布', cancelled: '已撤回'};
+const requestLabels = {submitted: '待医生分析', draft: 'AI 分析已完成，等待医生确认发布', published: '报告已发布', cancelled: '已撤回'};
 const historyPatients = computed(() => [...new Map(requests.value.map(r => [r.patient_id, r])).values()]);
 const visibleComparison = computed(() => comparison.value.filter(r => selectedReports.value.includes(r.report_id + ':' + r.version)));
 
@@ -31,26 +34,40 @@ async function load() {
   loading.value = true;
   error.value = '';
   try {
-    const calls = [clinicalGet('requests')];
+    const calls = [clinicalGet('requests'), clinicalGet('patient-links')];
     if (isPatient) calls.push(clinicalGet('profile'), clinicalGet('doctors'), clinicalGet('published'));
     const results = await Promise.all(calls);
     requests.value = results[0].data.data;
+    patientLinks.value = results[1].data.data;
     if (isPatient) {
-      Object.assign(profile, results[1].data.data);
-      doctors.value = results[2].data.data;
-      reports.value = results[3].data.data;
+      Object.assign(profile, results[2].data.data);
+      doctors.value = results[3].data.data;
+      reports.value = results[4].data.data;
     }
   } catch (err) { fail(err); }
   finally { loading.value = false; }
 }
-async function saveProfile() {
-  saving.value = true;
+async function sendLinkRequest() {
+  if (linkBusy.value || !linkAccount.value.trim()) return;
+  linkBusy.value = true;
   error.value = '';
   try {
-    await clinicalPost('profile', profile);
-    message.value = '个人健康档案已保存';
+    const {data} = await clinicalPost('patient-links',{account:linkAccount.value.trim()});
+    message.value = data.state === 'approved' ? '该患者已关联，可进入机器辅诊填写资料。' : '关联申请已发送，请患者在「我的检查」同意。';
+    linkAccount.value = '';
+    await load();
   } catch (err) { fail(err); }
-  finally { saving.value = false; }
+  finally { linkBusy.value = false; }
+}
+async function decideLink(row, accepted) {
+  if (linkBusy.value) return;
+  linkBusy.value = true;
+  try {
+    await clinicalPost(`patient-links/${row.link_id}/decision`,{accepted});
+    message.value = accepted ? '已同意，医师可以读取本人的健康档案并关联报告。' : '已拒绝关联申请。';
+    await load();
+  } catch (err) { fail(err); }
+  finally { linkBusy.value = false; }
 }
 async function chooseImage(event) {
   const file = event.target.files?.[0];
@@ -117,25 +134,42 @@ onMounted(load);
   <main class="clinical-workspace">
     <header class="workspace-heading">
       <div><h1>{{ isPatient ? '我的检查' : '检查工作台' }}</h1>
-        <p>{{ isPatient ? '提交资料、查看进度及医生已发布的报告。' : '处理已授权的检查请求、人工复核及历史影像对比。' }}</p>
+        <p>{{ isPatient ? '提交资料、查看进度及医生已发布的报告。' : '处理患者提交的检查、发布报告及对比历史影像。' }}</p>
       </div>
       <button type="button" class="secondary" :disabled="loading" @click="load">刷新</button>
     </header>
     <p v-if="error" class="feedback error" role="alert">{{ error }}</p>
     <p v-if="message" class="feedback" role="status">{{ message }}</p>
 
+    <section class="panel" aria-label="患者关联">
+      <h2>{{ isPatient ? '医生关联申请' : '关联患者' }}</h2>
+      <p class="muted">{{ isPatient ? '同意后，该医师可读取健康档案、提交本地筛查并向您发布报告。' : '输入患者的登录账号或患者编号，发送关联申请。患者同意后，可在机器辅诊一键填写档案。' }}</p>
+      <form v-if="!isPatient" class="actions" @submit.prevent="sendLinkRequest">
+        <input v-model="linkAccount" aria-label="患者登录账号" placeholder="患者登录账号或编号" maxlength="128" />
+        <button class="primary" :disabled="linkBusy || !linkAccount.trim()">发送关联申请</button>
+        <button type="button" class="secondary" @click="router.push({name:'MultimodalDiagnosis'})">前往机器辅诊</button>
+      </form>
+      <p v-if="!patientLinks.length" class="muted">暂无关联申请。</p>
+      <div v-for="row in patientLinks" :key="row.link_id" class="request-row">
+        <div><strong>{{ isPatient ? row.doctor_name : row.patient_username }}</strong>
+          <p class="muted">{{ isPatient ? (row.hospital || '') : '' }} {{ {pending:'等待患者同意',approved:'已关联',declined:'已拒绝'}[row.state] }}</p>
+        </div>
+        <div v-if="isPatient && row.state === 'pending'" class="actions">
+          <button class="primary" :disabled="linkBusy" @click="decideLink(row,true)">同意关联</button>
+          <button class="secondary" :disabled="linkBusy" @click="decideLink(row,false)">拒绝</button>
+        </div>
+      </div>
+    </section>
+
     <div v-if="isPatient" class="patient-grid">
       <section class="panel">
         <h2>健康档案</h2>
-        <form @submit.prevent="saveProfile" class="fields">
-          <label>姓名 <input v-model="profile.full_name" required maxlength="100" /></label>
-          <div class="field-pair">
-            <label>性别 <select v-model="profile.sex" required><option value="">请选择</option><option>男</option><option>女</option><option>其他</option><option>未说明</option></select></label>
-            <label>年龄 <input v-model="profile.age" required maxlength="30" placeholder="例如 45 岁" /></label>
-          </div>
-          <label>既往病史、过敏史等 <textarea v-model="profile.history" maxlength="2000" rows="3" /></label>
-          <button class="primary" :disabled="saving">保存档案</button>
-        </form>
+        <div class="fields">
+          <p>姓名：{{ profile.full_name || '未填写' }}</p>
+          <p>性别：{{ profile.sex || '未填写' }}　年龄：{{ profile.age || '未填写' }}</p>
+          <p style="white-space: pre-wrap">既往病史、过敏史：{{ profile.history || '未填写' }}</p>
+          <button class="secondary" type="button" @click="router.push({name:'AccountSetup',query:{from:'workspace'}})">编辑完整资料</button>
+        </div>
       </section>
       <section class="panel">
         <h2>提交检查资料</h2>
@@ -149,7 +183,7 @@ onMounted(load);
           <label>已有胸片（选填） <input type="file" accept=".jpg,.jpeg,.png,.bmp,.webp,.dcm,.dicom" :disabled="reading || saving" @change="chooseImage" /></label>
           <small v-if="fileName">{{ fileName }}</small>
           <label class="check"><input type="checkbox" v-model="form.consentAccepted" />同意将本次资料提供给所选医师</label>
-          <label class="check"><input type="checkbox" v-model="form.cloudConsent" />允许医师发送本次结构化筛查证据进行云端复核（可撤回）</label>
+          <label class="check"><input type="checkbox" v-model="form.cloudConsent" />允许对本次模型分数、定位结果及症状词进行云端分析（可撤回，原始胸片留在本地）</label>
           <button class="primary" :disabled="saving || reading || !form.doctor_id || !form.consentAccepted || (!form.complaint.trim() && !form.imageBase64)">提交给医生</button>
         </form>
       </section>
@@ -161,10 +195,10 @@ onMounted(load);
       <div v-for="row in requests" :key="row.request_id" class="request-row">
         <div><strong>{{ isPatient ? row.doctor_name : row.patient_name }}</strong>
           <p class="muted">{{ timeLabel(row.created_at) }} · {{ requestLabels[row.state] || row.state }}</p>
-          <small>患者云端授权：{{ row.cloud_consent ? '已允许' : '未授权' }}</small>
+          <small>云端分析：{{ row.cloud_consent ? '患者允许' : '仅本地分析' }}</small>
         </div>
         <div class="actions" v-if="isPatient">
-          <button v-if="row.state !== 'cancelled'" class="secondary" @click="revokeOrGrant(row)">{{ row.cloud_consent ? '撤回云端授权' : '允许云端复核' }}</button>
+          <button v-if="row.state !== 'cancelled'" class="secondary" @click="revokeOrGrant(row)">{{ row.cloud_consent ? '改为仅本地分析' : '允许云端分析' }}</button>
           <button v-if="row.state === 'submitted'" class="secondary" @click="withdraw(row)">撤回请求</button>
         </div>
         <button v-else-if="row.state !== 'cancelled'" class="primary" @click="openRequest(row)">{{ row.state === 'submitted' ? '开始分析' : '打开报告' }}</button>
@@ -182,7 +216,7 @@ onMounted(load);
     </section>
     <section v-else class="panel">
       <h2>历次影像对比</h2>
-      <label>选择授权患者
+      <label>选择已有检查记录的患者
         <select v-model="historyPatient" @change="compareHistory">
           <option value="">请选择</option>
           <option v-for="row in historyPatients" :key="row.patient_id" :value="row.patient_id">{{ row.patient_name }}</option>

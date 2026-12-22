@@ -1,7 +1,7 @@
 import { flushPromises, shallowMount } from '@vue/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import MultimodalDiagnosis from './MultimodalDiagnosis.vue';
-import { clinicalPost, getUserInfo, multimodalDiagnosisSubmitTask } from '@/api/api';
+import { clinicalGet, clinicalPost, getUserInfo, multimodalDiagnosisSubmitTask, searchKnownPatients } from '@/api/api';
 
 vi.mock('@/api/api', () => ({
   getCookie: vi.fn(() => 'doctor-id'),
@@ -28,6 +28,7 @@ const stubs = Object.fromEntries([
 stubs.ElButton = { template: '<button><slot /></button>' };
 stubs.ElDialog = { template: '<div />' };
 stubs.ElTableColumn = { template: '<div />' };
+stubs.ElAutocomplete = { template: '<div />' };
 stubs.RouterLink = true;
 
 function render() {
@@ -123,5 +124,37 @@ describe('diagnosis image intake', () => {
     await flushPromises();
     expect(view.vm.md_img_base64String).toBe(previous);
     expect(view.vm.imageName).toBe('existing.png');
+  });
+
+  it('lists accessible patients in the picker and fills the full clinical profile in one selection', async () => {
+    const patient = {patient_id:'p-1', patient_name:'示例患者', full_name:'示例患者', sex:'女', age:'45 岁', history:'示例过敏史', username:'patient-login'};
+    searchKnownPatients.mockResolvedValue({data:{data:[patient]}});
+    view = render();
+    await flushPromises();
+    await view.vm.loadPickerPatients();
+    expect(searchKnownPatients).toHaveBeenCalledWith('');
+    expect(view.vm.pickerPatients).toEqual([patient]);
+    view.vm.selectPatient(patient);
+    expect(view.vm.md_patient_name).toBe('示例患者');
+    expect(view.vm.md_patient_sex).toBe('女');
+    expect(view.vm.md_patient_age).toBe('45 岁');
+    expect(view.vm.patientHistory).toBe('示例过敏史');
+    await view.setData({md_input:'合成主诉'});
+    view.vm.getResult();
+    await flushPromises();
+    expect(multimodalDiagnosisSubmitTask).toHaveBeenCalledWith(expect.objectContaining({patientId:'p-1',patient_name:'示例患者',patient_history:'示例过敏史',texts:['合成主诉']}));
+  });
+
+  it('replaces the previous intake when loading a patient request', async () => {
+    clinicalGet.mockResolvedValue({data:{data:{request_id:'request-2',patient:{patient_id:'p-2',full_name:'第二位患者',sex:'男',age:'40 岁',history:'既往史'},complaint:'新主诉',imageBase64:''}}});
+    view = render();
+    await flushPromises();
+    await view.setData({md_input:'旧主诉',md_img_base64String:'old-image',imagePreview:'old-preview',chestConfirmed:true});
+    await view.vm.loadClinicalRequest('request-2');
+    expect(view.vm.md_input).toBe('');
+    expect(view.vm.md_img_base64String).toBe('');
+    expect(view.vm.imagePreview).toBe('');
+    expect(view.vm.text_table).toEqual([{text:'新主诉'}]);
+    expect(view.vm.patientHistory).toBe('既往史');
   });
 });

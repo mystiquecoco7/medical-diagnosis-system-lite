@@ -59,7 +59,7 @@ export default
             
             getUserInfo(userId).then((res) => {
                 if (res.data && res.data.userInfo) {
-                    this.userName_mv = res.data.userInfo.userName || '';
+                    this.userName_mv = res.data.userInfo.displayName || res.data.userInfo.userName || '';
                     this.userType_mv = res.data.userInfo.userType || '';
                     this.userRole_mv = res.data.userInfo.role || '';
                     setCookie('role', this.userRole_mv);
@@ -78,6 +78,11 @@ export default
             });
         }
     },
+    watch: {
+      '$route.name'(name, previous) {
+        if (previous === 'AccountSetup' && name !== 'AccountSetup') this.mainViewLoad();
+      }
+    },
     mounted()
     {
       this.mainViewLoad();
@@ -93,7 +98,7 @@ export default
             <el-icon><HomeFilled /></el-icon>
             我的主页
           </div>
-          <div v-if="['patient', 'doctor', 'doctor_pending'].includes(userRole_mv)" class="MainView-MenuItem" @click="$router.push({name:'AccountSetup'})">
+          <div v-if="['patient', 'doctor', 'doctor_pending', 'admin'].includes(userRole_mv)" class="MainView-MenuItem" @click="$router.push({name:'AccountSetup'})">
             <el-icon><Setting /></el-icon>
             完善资料
           </div>

@@ -29,7 +29,7 @@ from auth import bearer_token, create_session, current_admin, current_doctor, cu
 from review_jobs import claim_review, finish_review, get_review_job, review_job_state, update_job_stage
 from clinical_workflow import (router as clinical_router, audit, doctor_patient, owned_request,
                                allow_cloud, publish_report, latest_publication, publication_metadata,
-                               publication_snapshot, profile_for, profile_needs_completion)
+                               publication_snapshot, profile_for, profile_needs_completion, clinical_profile_for)
 from utils.image_reader import ImageValidationError, prepare_screening_image
 from utils.pdf_generator import build_screening_pdf
 
@@ -103,6 +103,7 @@ class DiagnosisTaskRequest(BaseModel):
     patient_name: str = ""
     patient_sex: str = ""
     patient_age: str = ""
+    patient_history: str = Field(default="", max_length=2000)
     patientId: str = ""
     requestId: str = ""
     confirmedChestXray: bool = False
@@ -231,12 +232,19 @@ async def get_user_info(data: dict, viewer=Depends(current_user)):
         cursor.execute("SELECT * FROM users WHERE user_id = ?", (user_id,))
         user = cursor.fetchone()
         needs_profile = profile_needs_completion(conn, user_id, user['role']) if user and viewer['user_id'] == user_id else False
+        private_view = viewer['user_id'] == user_id
+        clinical = clinical_profile_for(conn, user_id, user['role']) if user and private_view else {}
+        patient_fields = clinical if user and private_view and user['role'] == 'patient' else {}
+        if user and not private_view and user['role'] == 'patient' and user['status'] == 0:
+            patient_fields = profile_for(conn, user_id)
+        if user and not private_view and user['role'] == 'doctor':
+            doctor = clinical_profile_for(conn, user_id, user['role'])
+            clinical = {key: doctor[key] for key in ('full_name','hospital','department','professional_title') if key in doctor}
         conn.close()
         
         if not user:
             return {"code": 1, "msg": "用户不存在"}
         
-        private_view = viewer["user_id"] == user_id
         def visible(column, flag):
             return user[column] if private_view or not user[flag] else None
         return {
@@ -244,12 +252,14 @@ async def get_user_info(data: dict, viewer=Depends(current_user)):
             "userInfo": {
                 "userId": user["user_id"],
                 "userName": user["user_name"],
-                "userType": user["user_type"],
+                "displayName": clinical.get('full_name') or user['user_name'],
+                "clinicalProfile": clinical,
+                "userType": 'doctor' if user['role'] == 'doctor_pending' else user['role'],
                 "role": user["role"],
                 "needsProfile": needs_profile,
-                "userSex": visible("user_sex", "user_sex_permission"),
+                "userSex": patient_fields.get('sex') if patient_fields and (private_view or not user['user_sex_permission']) else visible("user_sex", "user_sex_permission"),
                 "userSexPermission": user["user_sex_permission"],
-                "userAge": visible("user_age", "user_age_permission"),
+                "userAge": patient_fields.get('age') if patient_fields and (private_view or not user['user_age_permission']) else visible("user_age", "user_age_permission"),
                 "userAgePermission": user["user_age_permission"],
                 "userFrom": visible("user_from", "user_from_permission"),
                 "userFromPermission": user["user_from_permission"],
@@ -260,7 +270,7 @@ async def get_user_info(data: dict, viewer=Depends(current_user)):
                 "userImportantInfoPermission": user["user_important_info_permission"],
                 "userRegisterTime": user["created_at"],
                 "userAvatar": user["user_avatar"],
-                "department": user["department"] or ""
+                "department": clinical.get('department') if user['role'] in ('doctor', 'doctor_pending') and clinical else user['department'] or ''
             }
         }
     except Exception as e:
@@ -596,6 +606,7 @@ def multimodal_diagnosis_submit_task(task: DiagnosisTaskRequest, viewer=Depends(
     patient_name = task.patient_name or "待填写"
     patient_sex = task.patient_sex or "待填写"
     patient_age = task.patient_age or "待填写"
+    patient_history = task.patient_history.strip()
     
     logging.info(f"🚀 [{task_id}] 开始诊断...")
     
@@ -619,6 +630,7 @@ def multimodal_diagnosis_submit_task(task: DiagnosisTaskRequest, viewer=Depends(
                 patient_name = patient_profile["full_name"]
                 patient_sex = patient_profile["sex"] or patient_sex
                 patient_age = patient_profile["age"] or patient_age
+                patient_history = patient_profile["history"]
 
         doctor_name = "医生"
         doctor_hospital = "未填写"
@@ -644,6 +656,9 @@ def multimodal_diagnosis_submit_task(task: DiagnosisTaskRequest, viewer=Depends(
         resnet_score_num = None
         resnet_score = None
         heatmap_base64 = ""
+        candidate_image = ""
+        attention_image = ""
+        candidate_boxes = []
         image_info = None
         image_preview = ""
         lesion_location = "未分析"
@@ -674,10 +689,13 @@ def multimodal_diagnosis_submit_task(task: DiagnosisTaskRequest, viewer=Depends(
             rule_report = result["rule_based_nlp_layer"]
             resnet_score = f"{resnet_score_num:g}%"
             heatmap_base64 = image_layer.get("heatmap_base64", "")
+            attention_image = image_layer.get("attention_image", "")
             yolo_layer = result.get("yolo_layer", {})
             yolo_status = yolo_layer.get("status", "unavailable")
             yolo_boxes_count = yolo_layer.get("boxes_count", 0) if yolo_status == "completed" else 0
             yolo_boxes = yolo_layer.get("boxes", []) if yolo_status == "completed" else []
+            candidate_boxes = yolo_layer.get("candidate_boxes", []) if yolo_status == "completed" else []
+            candidate_image = yolo_layer.get("candidate_image", "") if candidate_boxes else ""
             model_versions = result.get("metadata", {}).get("model_versions", {})
             image_type = "胸部X光片（DICOM 转换）" if image_info["format"] == "DICOM" else "胸部X光片（医师核对）"
             pneumonia_detected = resnet_score_num >= 50.0 or yolo_boxes_count > 0
@@ -691,6 +709,8 @@ def multimodal_diagnosis_submit_task(task: DiagnosisTaskRequest, viewer=Depends(
                 lesion_location = f"定位模型标出 {yolo_boxes_count} 个待复核区域"
             else:
                 lesion_location = "定位模型未标出可疑区域"
+            if candidate_boxes:
+                lesion_location += f"；另有 {len(candidate_boxes)} 个低置信候选区域"
         else:
             rule_report = rule_analyzer.analyze_symptoms(input_text)
 
@@ -727,6 +747,14 @@ def multimodal_diagnosis_submit_task(task: DiagnosisTaskRequest, viewer=Depends(
                 evidence.append({"id": f"I{index}", "kind": "image", "title": "定位模型区域",
                                  "value": f"坐标 [{box['x1']}, {box['y1']}, {box['x2']}, {box['y2']}]",
                                  "detail": f"检测模型置信分数 {box['confidence']:.3f}，单位为原始解码像素。"})
+            for index, box in enumerate(candidate_boxes[:10], start=1):
+                evidence.append({"id": f"C{index}", "kind": "image", "title": "YOLO 低置信候选",
+                                 "value": f"置信分数 {box['confidence']:.3f}",
+                                 "detail": f"候选坐标 [{box['x1']}, {box['y1']}, {box['x2']}, {box['y2']}]；低于当前正式筛查阈值，需医师核对。"})
+            if attention_image:
+                evidence.append({"id": "IA", "kind": "image", "title": "ResNet18 分类关注图",
+                                 "value": "可查看 Grad-CAM 关注区域",
+                                 "detail": "展示影响分类分数的区域，不提供病变边界或精确定位。"})
         mentions = vitals.get("symptom_mentions", [])
         if not mentions:
             evidence.append({"id": "T0", "kind": "text", "title": "主诉规则",
@@ -745,7 +773,7 @@ def multimodal_diagnosis_submit_task(task: DiagnosisTaskRequest, viewer=Depends(
                                  "detail": "由主诉规则提取，需与测量或临床记录核对。"})
         warnings = []
         if has_image and yolo_status == "completed" and (resnet_score_num >= 50) != bool(yolo_boxes_count):
-            warnings.append("整图分类和定位模型提示不一致，请分别复核两种证据。")
+            warnings.append(model_disagreement_notice(resnet_score_num, lesion_location))
         if has_image and yolo_status != "completed":
             warnings.append("定位模型未提供有效结果。")
         if image_info and image_info["quality"]["warnings"]:
@@ -867,7 +895,10 @@ def multimodal_diagnosis_submit_task(task: DiagnosisTaskRequest, viewer=Depends(
             "elapsed_ms": round((perf_counter() - started) * 1000),
             "assigned_patient_id": assigned_patient, "request_id": request_id,
             "vitals": vitals, "yolo_boxes": yolo_boxes, "model_versions": model_versions,
+            "yolo_status": yolo_status,
+            "candidate_boxes": candidate_boxes, "candidate_image": candidate_image, "attention_image": attention_image,
             "patient_profile": patient_profile,
+            "patient_history": patient_history,
         }
         cursor.execute("UPDATE diagnosis_reports SET draft_content = ?, analysis_details = ? WHERE report_id = ?",
                        (medrec_content, json.dumps({
@@ -904,6 +935,8 @@ def multimodal_diagnosis_submit_task(task: DiagnosisTaskRequest, viewer=Depends(
                 "yolo_status": yolo_status,
                 **analysis,
                 "cloud_available": bool(llm_brain.api_key and cloud_authorized),
+                "cloud_configured": bool(llm_brain.api_key),
+                "cloud_authorized": cloud_authorized,
                 "detail": [
                     {"label": "检测到症状", "value": extracted_symptoms_str or "无"},
                     {"label": "风险等级", "value": severity_display},
@@ -916,6 +949,7 @@ def multimodal_diagnosis_submit_task(task: DiagnosisTaskRequest, viewer=Depends(
                     "patient_name": patient_name,
                     "patient_sex": patient_sex,
                     "patient_age": patient_age,
+                    "patient_history": patient_history,
                     "doctor_name": doctor_name,
                     **doctor_profile,
                     "created_at": report_datetime(created_at),
@@ -935,6 +969,9 @@ def multimodal_diagnosis_submit_task(task: DiagnosisTaskRequest, viewer=Depends(
                     "model_versions": model_versions,
                     "assigned_patient_id": assigned_patient,
                     "image_preview": image_preview,
+                    "candidate_image": candidate_image,
+                    "attention_image": attention_image,
+                    "candidate_boxes": candidate_boxes,
                     "heatmap_image": heatmap_base64
                 }
             }
@@ -972,6 +1009,12 @@ REPORT_RECORD_JOIN = """
 
 def report_datetime(timestamp):
     return datetime.fromtimestamp(timestamp).strftime("%Y-%m-%d %H:%M:%S") if timestamp else ""
+
+
+def model_disagreement_notice(score, location):
+    return (f"两种模型提示不同。ResNet18 整图分数为 {score:g}%（当前筛查参考线为 50%），"
+            f"YOLO {location.removeprefix('定位模型')}。整图分类与局部定位的任务不同，"
+            "请医生结合原片和主诉分别核对，低分或没有定位框均不能排除异常。")
 
 
 def load_diagnosis_report(report_id, doctor_id):
@@ -1012,6 +1055,10 @@ def load_diagnosis_report(report_id, doctor_id):
         "initial_diagnosis", "final_diagnosis", "severity", "reasoning", "heatmap_image",
     )
     score = report["resnet_score"]
+    warning = analysis.get("evidence_warning", "")
+    old_warning = "整图分类和定位模型提示不一致，请分别复核两种证据。"
+    if score is not None and old_warning in warning:
+        warning = warning.replace(old_warning, model_disagreement_notice(score, report["lesion_location"] or "定位结果未记录"))
     return {
         "report_data": {
             **{field: report[field] or "" for field in fields},
@@ -1022,11 +1069,15 @@ def load_diagnosis_report(report_id, doctor_id):
             "advice_list": advice_list,
             "image_info": analysis.get("image_info"),
             "image_preview": analysis.get("image_preview", ""),
+            "candidate_image": analysis.get("candidate_image", ""),
+            "attention_image": analysis.get("attention_image", ""),
+            "candidate_boxes": analysis.get("candidate_boxes", []),
             "model_versions": analysis.get("model_versions", {}),
             "assigned_patient_id": analysis.get("assigned_patient_id"),
+            "patient_history": analysis.get("patient_history", (analysis.get("patient_profile") or {}).get("history", "")),
         },
         "evidence": analysis.get("evidence", []),
-        "evidence_warning": analysis.get("evidence_warning", ""),
+        "evidence_warning": warning,
         "elapsed_ms": analysis.get("elapsed_ms"),
         "review_available": bool(report["analysis_details"]),
         "can_associate": bool(report["draft_content"]),
@@ -1084,6 +1135,7 @@ def get_diagnosis_report_evidence(data: dict, viewer=Depends(current_doctor)):
         "heatmap_image": snapshot["report_data"]["heatmap_image"],
         "symptoms_text": snapshot["report_data"]["symptoms_text"],
         "cloud_available": bool(llm_brain.api_key and snapshot["review_available"] and snapshot["cloud_authorized"]),
+        "cloud_configured": bool(llm_brain.api_key),
         "review": snapshot["reviews"].get("deep") or snapshot["reviews"].get("quick"),
     }}
 
@@ -1169,20 +1221,21 @@ def associate_diagnosis_report(data: dict, viewer=Depends(current_doctor)):
 
 @app.post("/api/searchKnownPatients")
 def search_known_patients(data: dict, viewer=Depends(current_doctor)):
-    query = data.get("query")
-    if not isinstance(query, str) or not 2 <= len(query.strip()) <= 100:
+    query = data.get("query", "")
+    if not isinstance(query, str) or len(query.strip()) > 100:
         return {"code": 0, "data": []}
     query = query.strip()
     with closing(get_db()) as conn:
         patients = conn.execute("""
-            SELECT p.user_id AS patient_id, COALESCE(f.full_name, p.user_name) AS patient_name
+            SELECT p.user_id AS patient_id, p.user_name AS username, COALESCE(f.full_name, p.user_name) AS patient_name
             FROM users p LEFT JOIN patient_profiles f ON f.patient_id=p.user_id
             WHERE p.role='patient' AND p.status=0
               AND (EXISTS (SELECT 1 FROM medical_records m WHERE m.doctor_id=? AND m.patient_id=p.user_id)
-                   OR EXISTS (SELECT 1 FROM screening_requests r WHERE r.doctor_id=? AND r.patient_id=p.user_id AND r.state<>'cancelled'))
-              AND (instr(lower(COALESCE(f.full_name,p.user_name)), lower(?))>0 OR instr(lower(p.user_id), lower(?))>0)
-            ORDER BY patient_name LIMIT 8
-        """, (viewer["user_id"], viewer["user_id"], query, query)).fetchall()
+                   OR EXISTS (SELECT 1 FROM screening_requests r WHERE r.doctor_id=? AND r.patient_id=p.user_id AND r.state<>'cancelled')
+                   OR EXISTS (SELECT 1 FROM patient_links l WHERE l.doctor_id=? AND l.patient_id=p.user_id AND l.state='approved'))
+              AND (?='' OR instr(lower(COALESCE(f.full_name,p.user_name)), lower(?))>0 OR instr(lower(p.user_id), lower(?))>0 OR instr(lower(p.user_name), lower(?))>0)
+            ORDER BY patient_name LIMIT 30
+        """, (viewer["user_id"], viewer["user_id"], viewer["user_id"], query, query, query, query)).fetchall()
         result = [dict(patient) | profile_for(conn, patient["patient_id"]) for patient in patients]
     return {"code": 0, "data": result}
 
@@ -1400,22 +1453,26 @@ async def get_medical_records(data: dict, viewer=Depends(current_user)):
     if user["role"] == "doctor":
         cursor.execute(
             "SELECT mr.*, "
-            "COALESCE(p.user_name, mr.patient_id) as patient_name, "
-            "COALESCE(d.user_name, mr.doctor_id) as doctor_name "
+            "COALESCE(pp.full_name, p.user_name, mr.patient_id) as patient_name, "
+            "COALESCE(dp.full_name, d.user_name, mr.doctor_id) as doctor_name "
             "FROM medical_records mr "
             "LEFT JOIN users p ON mr.patient_id = p.user_id "
             "LEFT JOIN users d ON mr.doctor_id = d.user_id "
+            "LEFT JOIN patient_profiles pp ON mr.patient_id=pp.patient_id "
+            "LEFT JOIN doctor_profiles dp ON mr.doctor_id=dp.doctor_id "
             "WHERE mr.doctor_id = ? ORDER BY mr.updated_at DESC",
             (user_id,)
         )
     else:
         cursor.execute(
             "SELECT mr.*, "
-            "COALESCE(p.user_name, mr.patient_id) as patient_name, "
-            "COALESCE(d.user_name, mr.doctor_id) as doctor_name "
+            "COALESCE(pp.full_name, p.user_name, mr.patient_id) as patient_name, "
+            "COALESCE(dp.full_name, d.user_name, mr.doctor_id) as doctor_name "
             "FROM medical_records mr "
             "LEFT JOIN users p ON mr.patient_id = p.user_id "
             "LEFT JOIN users d ON mr.doctor_id = d.user_id "
+            "LEFT JOIN patient_profiles pp ON mr.patient_id=pp.patient_id "
+            "LEFT JOIN doctor_profiles dp ON mr.doctor_id=dp.doctor_id "
             "WHERE mr.patient_id = ? AND (mr.medrec_id NOT LIKE 'MR-RPT-%' OR EXISTS "
             "(SELECT 1 FROM diagnosis_publications p WHERE 'MR-' || p.report_id=mr.medrec_id AND p.patient_id=mr.patient_id)) "
             "ORDER BY mr.updated_at DESC",
@@ -1455,11 +1512,13 @@ async def get_medical_record(data: dict, viewer=Depends(current_user)):
     cursor = conn.cursor()
     cursor.execute(
         "SELECT mr.*, "
-        "COALESCE(p.user_name, mr.patient_id) as patient_name, "
-        "COALESCE(d.user_name, mr.doctor_id) as doctor_name "
+        "COALESCE(pp.full_name, p.user_name, mr.patient_id) as patient_name, "
+        "COALESCE(dp.full_name, d.user_name, mr.doctor_id) as doctor_name "
         "FROM medical_records mr "
         "LEFT JOIN users p ON mr.patient_id = p.user_id "
         "LEFT JOIN users d ON mr.doctor_id = d.user_id "
+        "LEFT JOIN patient_profiles pp ON mr.patient_id=pp.patient_id "
+        "LEFT JOIN doctor_profiles dp ON mr.doctor_id=dp.doctor_id "
         "WHERE mr.medrec_id = ? AND (mr.doctor_id = ? OR mr.patient_id = ?)",
         (medrec_id, viewer["user_id"], viewer["user_id"])
     )
@@ -1866,20 +1925,19 @@ async def admin_get_users(data: dict, admin=Depends(current_admin)):
 
     conn = get_db()
     cursor = conn.cursor()
+    filter_sql = ""
+    params = []
     if keyword:
-        cursor.execute(
-            "SELECT user_id, user_name, user_type, role, user_sex, user_age, user_from, "
-            "user_contact, user_description, department, created_at, status "
-            "FROM users WHERE role != 'admin' AND (user_name LIKE ? OR user_contact LIKE ? OR department LIKE ?) "
-            "ORDER BY created_at DESC",
-            (f"%{keyword}%", f"%{keyword}%", f"%{keyword}%")
-        )
-    else:
-        cursor.execute(
-            "SELECT user_id, user_name, user_type, role, user_sex, user_age, user_from, "
-            "user_contact, user_description, department, created_at, status "
-            "FROM users WHERE role != 'admin' ORDER BY created_at DESC"
-        )
+        filter_sql = " AND (u.user_name LIKE ? OR u.user_contact LIKE ? OR COALESCE(dp.department,u.department) LIKE ? OR COALESCE(pp.full_name,dp.full_name,u.user_name) LIKE ?)"
+        params = [f"%{keyword}%"] * 4
+    cursor.execute(f"""SELECT u.user_id,u.user_name,u.role,
+        COALESCE(pp.full_name,dp.full_name,u.user_name) AS display_name,
+        COALESCE(pp.sex,u.user_sex) AS user_sex, COALESCE(pp.age,u.user_age) AS user_age,
+        COALESCE(dp.hospital,u.user_from) AS user_from, u.user_contact,u.user_description,
+        COALESCE(dp.department,u.department) AS department,u.created_at,u.status
+        FROM users u LEFT JOIN patient_profiles pp ON u.user_id=pp.patient_id
+        LEFT JOIN doctor_profiles dp ON u.user_id=dp.doctor_id
+        WHERE u.role!='admin' {filter_sql} ORDER BY u.created_at DESC""", params)
     users = cursor.fetchall()
     conn.close()
 
@@ -1888,7 +1946,8 @@ async def admin_get_users(data: dict, admin=Depends(current_admin)):
         result.append({
             "userId": u["user_id"],
             "userName": u["user_name"],
-            "userType": u["user_type"],
+            "displayName": u["display_name"],
+            "userType": 'doctor' if u['role'] == 'doctor_pending' else u['role'],
             "role": u["role"],
             "userSex": u["user_sex"],
             "userAge": u["user_age"],

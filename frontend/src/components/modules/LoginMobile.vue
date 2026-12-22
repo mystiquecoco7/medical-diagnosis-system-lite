@@ -20,7 +20,6 @@ export default
     return{
       userLoginKey:'',
       password:'',
-      userLoginKeyType: false,
       isLoginWaiting:false
     }
   },
@@ -32,12 +31,6 @@ export default
     }
     this.userLoginKey = typeof this.$route.query.username === 'string' ? this.$route.query.username : '';
   },
-  computed: 
-  {
-    userLoginKeyTypeNumber(){
-      return this.userLoginKeyType ? 1 : 0;
-    }
-  },
   methods:
       {
         LoginBtn()
@@ -45,11 +38,11 @@ export default
           this.isLoginWaiting=true;
           if(this.userLoginKey===''||this.password==='')
           {
-            msgHandle('请您输入账号（或联系方式）和密码');
+            msgHandle('请您输入用户名或账号 ID 和密码');
             this.isLoginWaiting=false;
             return;
           }
-          loginVerification(this.userLoginKey, this.userLoginKeyTypeNumber, this.password)
+          loginVerification(this.userLoginKey, 0, this.password)
               .then(res=>{
                 if(res.data.code===0) {  // 登录成功
                   const {accessToken: token, userId, role} = res.data.data;
@@ -92,7 +85,7 @@ export default
   <div id="lm-div04">
     <div id="lm-div03">
       请输入账号：<br>
-      <el-input v-model="userLoginKey" placeholder="User Identification" clearable /><br><br>
+      <el-input v-model="userLoginKey" placeholder="用户名或账号 ID" clearable /><br><br>
       请输入密码：<br>
       <el-input
           v-model="password"
@@ -100,10 +93,6 @@ export default
           placeholder="Password"
           show-password
       /><br><br>
-      <input type="checkbox" class="form-check-input" id="conf" checked v-model="userLoginKeyType">
-      <label class="form-check-label" for="conf" style="font-size: small;">
-        &nbsp;使用联系方式登录<br>不勾选则使用账号登录
-      </label><br>
     </div>
   </div>
   <div id="lm-div05">
