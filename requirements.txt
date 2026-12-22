@@ -1,0 +1,28 @@
+# 核心深度学习与图像处理库
+torch
+torchvision
+opencv-python
+pydicom
+scikit-image
+Pillow
+numpy
+matplotlib
+ultralytics
+
+# FastAPI 异步后端与网页交互
+fastapi>=0.135.0
+uvicorn[standard]
+python-multipart
+jinja2
+aiofiles
+reportlab
+
+# 多智能体与大模型编排
+langgraph
+pydantic
+requests
+python-dotenv
+
+# 安全鉴权与加密（对应你的登录分级需求）
+python-jose[cryptography]
+passlib[bcrypt]

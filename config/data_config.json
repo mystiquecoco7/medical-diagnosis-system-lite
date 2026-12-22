@@ -1,0 +1,33 @@
+{
+  "data_dir": "data",
+  "supported_extensions": {
+    "images": [".dcm", ".jpg", ".jpeg", ".png"],
+    "text": [".txt", ".json", ".csv", ".xlsx"],
+    "lab_results": [".csv", ".xlsx", ".json"]
+  },
+  "preprocessing": {
+    "images": {
+      "target_size": [224, 224],
+      "normalize": true,
+      "clahe": true,
+      "clahe_clip_limit": 2.0,
+      "clahe_grid_size": [8, 8]
+    },
+    "text": {
+      "remove_stopwords": true,
+      "remove_punctuation": true,
+      "lowercase": true,
+      "language": "english",
+      "medical_stopwords": [
+        "patient", "doctor", "hospital", "treatment", "medicine",
+        "dose", "report", "medical", "clinical", "health"
+      ]
+    },
+    "lab_results": {
+      "normalization": "standard",
+      "handle_missing": "mean",
+      "outlier_detection": true,
+      "outlier_threshold": 3.0
+    }
+  }
+}

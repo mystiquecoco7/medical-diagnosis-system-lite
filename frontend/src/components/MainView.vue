@@ -1,0 +1,198 @@
+<!-- Copyright (c) 2023~2025 DuYu (202103180009@stu.qlu.edu.cn, https://github.com/duyu09/MMADS-System), Faculty of Computer Science and Technology, Qilu University of Technology (Shandong Academy of Sciences) -->
+<!-- 该文件为“智能多模态辅助诊疗MMADS”智慧医疗系统侧边栏按钮列组件Vue文件。该文件为MMADS系统的重要组成部分。 -->
+<!-- 创建日期：2025年02月29日 -->
+<!-- 修改日期：2025年04月06日 -->
+<script>
+import { HomeFilled, Sunny, Guide, ChatDotSquare, Management, FolderOpened, Flag, Setting } from "@element-plus/icons-vue";
+import { getCookie, setCookie, getUserAvatar, getUserInfo } from '@/api/api';
+
+export default
+{
+    name: "MainView",
+    components: 
+    {
+      "HomeFilled":HomeFilled,
+      "Sunny":Sunny,
+      "Guide":Guide,
+      "ChatDotSquare":ChatDotSquare,
+      "Management":Management,
+      "FolderOpened":FolderOpened,
+      "Flag":Flag,
+      "Setting":Setting,
+    },
+    data()
+    {
+      return{
+        routerIndex:'',
+        userAvatar_mv:'',
+        userName_mv:'',
+        userType_mv:'',  // 0=患者，1=医师，2=其他人员
+        userRole_mv:''  // 'admin' or 'doctor'
+      }
+    },
+    computed:
+    {
+      userType_mv_text(){
+        if (this.userRole_mv === 'admin') return '管理员';
+        if (this.userRole_mv === 'patient') return '患者';
+        if (this.userRole_mv === 'doctor_pending') return '医师资质待审核';
+        return this.userRole_mv === 'doctor' ? '医生' : '';
+      },
+      isAdmin_mv(){
+        return this.userRole_mv === 'admin';
+      }
+    },
+    methods: 
+    {
+        openInNewTab(route) {
+          window.open(route, '_blank');
+        },
+        mainViewLoad()
+        {
+            const userId = getCookie('userId');
+            
+            getUserAvatar(userId).then((res) => {
+                this.userAvatar_mv = res.data.userAvatar || '/images/null_avatar.jpg';
+            }).catch(() => {
+                this.userAvatar_mv = '/images/null_avatar.jpg';
+            });
+            
+            getUserInfo(userId).then((res) => {
+                if (res.data && res.data.userInfo) {
+                    this.userName_mv = res.data.userInfo.userName || '';
+                    this.userType_mv = res.data.userInfo.userType || '';
+                    this.userRole_mv = res.data.userInfo.role || '';
+                    setCookie('role', this.userRole_mv);
+                    const route = this.$route;
+                    if (res.data.userInfo.needsProfile && route?.name !== 'AccountSetup') {
+                        this.$router.replace({name: 'AccountSetup'});
+                    } else if (route?.meta.roles && !route.meta.roles.includes(this.userRole_mv)) {
+                        const destination = {admin: 'AdminPanel', patient: 'ClinicalWorkspace', doctor: 'ClinicalWorkspace'}[this.userRole_mv] || 'PersonalPage';
+                        this.$router.replace({name: destination});
+                    }
+                } else {
+                    this.userRole_mv = '';
+                }
+            }).catch(() => {
+                this.userRole_mv = '';
+            });
+        }
+    },
+    mounted()
+    {
+      this.mainViewLoad();
+    }
+}
+</script>
+<template>
+    <div class="common-layout" style="height: 100%;">
+    <el-container style="height:100%;">
+      <el-aside id="MainView-Aside">
+        <div style="margin-top: 1.5rem;">
+          <div class="MainView-MenuItem" @click="() => this.$router.push('/main/PersonalPage')">
+            <el-icon><HomeFilled /></el-icon>
+            我的主页
+          </div>
+          <div v-if="['patient', 'doctor', 'doctor_pending'].includes(userRole_mv)" class="MainView-MenuItem" @click="$router.push({name:'AccountSetup'})">
+            <el-icon><Setting /></el-icon>
+            完善资料
+          </div>
+          <div v-if="userRole_mv === 'doctor'" class="MainView-MenuItem" @click="() => this.$router.push('/main/MultimodalDiagnosis')">
+            <el-icon><Guide /></el-icon>
+            机器辅诊
+          </div>
+          <div v-if="userRole_mv === 'doctor' || userRole_mv === 'patient'" class="MainView-MenuItem" @click="() => this.$router.push('/main/ClinicalWorkspace')">
+            <el-icon><Guide /></el-icon>
+            {{ userRole_mv === 'doctor' ? '检查工作台' : '我的检查' }}
+          </div>
+          <div v-if="userRole_mv === 'doctor' || isAdmin_mv" class="MainView-MenuItem" @click="() => this.$router.push('/main/Forum')">
+            <el-icon><ChatDotSquare /></el-icon>
+            诊疗论坛
+          </div>
+          <div v-if="userRole_mv === 'doctor' || userRole_mv === 'patient'" class="MainView-MenuItem" @click="() => this.$router.push('/main/MedicalRecordOverview')">
+            <el-icon><Management /></el-icon>
+            病历管理
+          </div>
+          <div v-if="userRole_mv === 'doctor'" class="MainView-MenuItem" @click="() => this.$router.push('/main/ImportantList')">
+            <el-icon><Flag /></el-icon>
+            诊疗事项
+          </div>
+          <div v-if="userRole_mv === 'doctor' || isAdmin_mv" class="MainView-MenuItem" @click="() => this.$router.push('/main/KnowledgeOverview')">
+            <el-icon><FolderOpened /></el-icon>
+            知识中心
+          </div>
+          <div v-if="isAdmin_mv" class="MainView-MenuItem" @click="() => this.$router.push('/main/AdminPanel')" style="color: #ff6b6b;">
+            <el-icon><Setting /></el-icon>
+            管理面板
+          </div>
+        </div>
+        
+        <div style="bottom: 1.2rem; position: absolute; width: 100%;text-align: center;">
+          <el-avatar size="large" :src="userAvatar_mv" id="MainView-el-avatar-01" @click="this.openInNewTab('/main/PersonalPage')" /><br>
+          <span style="font-size: medium; cursor: pointer;" @click="this.openInNewTab('/main/PersonalPage')">{{ userName_mv }}</span>
+          <br>
+          <span style="font-size: small; cursor: pointer;" @click="this.openInNewTab('/main/PersonalPage')">{{ userType_mv_text }}</span>
+        </div>
+
+
+      </el-aside>
+      <RouterView></RouterView>
+    </el-container>
+  </div>
+</template>
+<style>
+@font-face
+{
+  src:url("/fonts/HPHS.woff");
+  font-family: HPHS;
+}
+#MainView-Aside
+{
+  color: white;
+    /*background-color: rgb(221, 221, 223);*/
+    width: 10rem;
+    box-shadow: 0 0.9rem 0.9rem 0 rgba(0,0,0,0.6);
+    /*background-image: url('../assets/images/05.jpg');*/
+    background-color: #1b1e26;
+    background-attachment: fixed;
+    background-repeat: no-repeat;
+    background-size: auto 100%;
+    position: relative;
+}
+.MainView-MenuItem
+{
+  text-align: center;
+  padding-top: 1.25rem;
+  padding-bottom: 1.25rem;
+  font-family: HPHS, serif;
+  font-size: 1.15rem;
+}
+.MainView-MenuItem:hover
+{
+  background-color: dimgrey;
+  cursor: pointer;
+}
+.MainView-MenuItem:active
+{
+  background-color: #5a5a5a;
+}
+#MainView-el-avatar-01
+{
+  cursor: pointer; 
+  border-style: solid; 
+  border-color: white; 
+  border-width: medium;
+}
+#MainView-el-avatar-01:hover
+{
+  border-color: #686abc;
+  transition: 0.3s ease-in-out;
+}
+@media screen and (max-width:40rem)
+{
+    #MainView-Aside
+    {
+        display: none;
+    }
+}
+</style>

@@ -1,0 +1,46 @@
+.env
+.env.*
+!.env.example
+__pycache__/
+*.pyc
+*.pyo
+node_modules/
+.local-run/
+
+# 本地 Python 环境（体积巨大，不入库）
+.conda/
+venv/
+.venv/
+
+# 本地数据库、日志、临时影像与调试文件（含真实演示数据，不入开源库）
+*.db
+*.db-journal
+*.sqlite
+*.sqlite3
+backend/data/
+backend/logs/
+backend/*.log
+backend/debug_*.jpg
+backend/debug_*.png
+
+# 前端构建产物（可 npm run build 重新生成）
+frontend/dist/
+dist/
+
+# 历史审计/备份/运行时输出
+mmads-audit-*/
+mmads-live-check-*/
+备份/
+static/output/
+static/uploads/
+
+# 系统与编辑器
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.log
+
+# 模型权重由外部获取，不入库（见 models/README.md）
+models/*.pt
+models/*.pth

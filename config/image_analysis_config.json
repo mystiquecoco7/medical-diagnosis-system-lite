@@ -1,0 +1,49 @@
+{
+  "image_processing": {
+    "target_size": [512, 512],
+    "normalize": true,
+    "clahe": true,
+    "clahe_clip_limit": 2.0,
+    "clahe_grid_size": [8, 8],
+    "denoise": true
+  },
+  "segmentation": {
+    "threshold_method": "otsu",
+    "morphology_operations": true,
+    "remove_small_objects": true,
+    "min_size": 100
+  },
+  "classification": {
+    "model_type": "deep_learning",
+    "algorithm": "svm",
+    "architecture": "resnet50",
+    "pretrained": true,
+    "batch_size": 32,
+    "learning_rate": 0.001,
+    "epochs": 10
+  },
+  "xray": {
+    "lung_segmentation": true,
+    "bone_enhancement": true,
+    "common_conditions": [
+      "normal", "pneumonia", "tuberculosis", "covid-19", "lung cancer"
+    ]
+  },
+  "ct": {
+    "hounsfield_normalization": true,
+    "window_presets": {
+      "brain": {"center": 40, "width": 80},
+      "lung": {"center": -600, "width": 1500},
+      "bone": {"center": 400, "width": 1800},
+      "soft_tissue": {"center": 50, "width": 400}
+    }
+  },
+  "mri": {
+    "bias_field_correction": true,
+    "intensity_normalization": true,
+    "brain_extraction": true,
+    "common_conditions": [
+      "normal", "tumor", "alzheimer", "multiple sclerosis", "stroke"
+    ]
+  }
+}

@@ -1,0 +1,47 @@
+{
+  "preprocessing": {
+    "remove_stopwords": true,
+    "stemming": true,
+    "lemmatization": true,
+    "lowercase": true,
+    "remove_punctuation": true,
+    "remove_numbers": false,
+    "min_token_length": 2
+  },
+  "ner": {
+    "model": "medical",
+    "confidence_threshold": 0.7,
+    "entity_types": [
+      "DISEASE", "SYMPTOM", "TREATMENT", "MEDICATION", "ANATOMY", 
+      "PROCEDURE", "TEST", "DOSAGE", "FREQUENCY", "DURATION"
+    ]
+  },
+  "classification": {
+    "model_type": "transformer",
+    "algorithm": "bert",
+    "pretrained_model": "clinical-bert",
+    "batch_size": 16,
+    "learning_rate": 2e-5,
+    "epochs": 5,
+    "max_length": 512
+  },
+  "summarization": {
+    "max_length": 150,
+    "min_length": 50,
+    "model": "medical-t5",
+    "early_stopping": true
+  },
+  "relation_extraction": {
+    "model": "medical-bert",
+    "relation_types": [
+      "TREATS", "CAUSES", "DIAGNOSES", "PREVENTS", "CONTRAINDICATES",
+      "SYMPTOM_OF", "MANIFESTATION_OF", "SUGGESTS"
+    ],
+    "confidence_threshold": 0.6
+  },
+  "language_models": {
+    "clinical_bert": "microsoft/BiomedNLP-PubMedBERT-base-uncased-abstract-fulltext",
+    "medical_t5": "google/flan-t5-base",
+    "medical_gpt": "stanford/medical-gpt"
+  }
+}
