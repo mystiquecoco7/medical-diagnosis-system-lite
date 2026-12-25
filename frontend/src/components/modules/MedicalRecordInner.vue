@@ -7,13 +7,13 @@
       <div class="empty-icon-large">🚫</div>
       <h2>无权查看</h2>
       <p>您没有权限查看此病历，只有患者本人和负责医师可以查看。</p>
-      <button class="mri-btn-secondary" @click="goBack">← 返回列表</button>
+      <button class="mri-btn-secondary" @click="goBack()">← 返回列表</button>
     </div>
 
     <template v-else-if="!loading && medicalRecord">
       <!-- 顶部导航栏 -->
       <div class="mri-topbar">
-        <button class="mri-btn-back" @click="goBack">← 返回列表</button>
+        <button class="mri-btn-back" @click="goBack()">← 返回列表</button>
         <div class="topbar-center">
           <h1 class="topbar-title">📋 病历详情</h1>
           <span class="topbar-id">{{ medicalRecord.medrecId }}</span>
@@ -67,14 +67,14 @@
         </div>
 
         <!-- AI 辅助工具 -->
-        <div v-if="userRole === 'doctor'" class="mri-ai-card">
+        <div v-if="userRole === 'doctor' && medicalRecord.reportId" class="mri-ai-card">
           <div class="ai-card-header">
             <span class="info-card-icon">🤖</span>
             <h3>AI 辅助分析</h3>
           </div>
-          <p class="ai-desc">通过证据工作台核对本地分析，并在患者授权后进行云端复核。</p>
+          <p class="ai-desc">查看本次检查的影像、主诉和模型证据。</p>
           <div class="ai-buttons">
-            <button class="ai-btn diagnosis" @click="$router.push({name: 'MultimodalDiagnosis', query: medicalRecord.medrecId.startsWith('MR-RPT-') ? {report: medicalRecord.medrecId.slice(3)} : {}})">
+            <button class="ai-btn diagnosis" :disabled="!!openedReportId" @click="openedReportId = medicalRecord.reportId">
               <span class="ai-btn-icon">🧠</span>
               <div class="ai-btn-text">
                 <strong>打开筛查证据</strong>
@@ -96,21 +96,8 @@
     </template>
   </div>
 
-  <!-- AI 分析弹窗 -->
-  <el-dialog v-model="mri_aiAncillaryAnalysisDialogVisible" :title="mri_aiAncillaryAnalysisTitle + ' — 分析结果'" width="65%" :close-on-click-modal="false" destroy-on-close>
-    <div v-loading="mri_aiAncillaryAnalysisLoading" element-loading-text="AI 正在深度分析中，请稍候...">
-      <div class="ai-result-wrapper" v-if="!mri_aiAncillaryAnalysisLoading && mri_aiAncillaryAnalysisResultRendered">
-        <div class="ai-disclaimer">
-          ⚠️ 以下分析由 AI 大模型生成，仅供医生参考，不构成最终诊断意见。
-        </div>
-        <div class="ai-result-content" v-html="mri_aiAncillaryAnalysisResultRendered"></div>
-      </div>
-    </div>
-    <template #footer>
-      <el-button @click="mri_aiAncillaryAnalysisDialogVisible = false">关闭</el-button>
-      <el-button type="primary" @click="mri_aiAncillaryAnalysisDiagnosis()">🔄 重新分析</el-button>
-    </template>
-  </el-dialog>
+  <ReportDialogs v-if="openedReportId" :key="openedReportId" :embedded-report-id="openedReportId"
+    @report-dismissed="openedReportId = ''" @report-updated="loadMedicalRecord" />
 
   <!-- 编辑弹窗 -->
   <el-dialog v-model="showEditModal" title="✏️ 修改病历" width="65%" :close-on-click-modal="false" destroy-on-close>
@@ -143,8 +130,9 @@
 </template>
 
 <script>
-import { getMedicalRecord, updateMedicalRecord, deleteMedicalRecord, getUserInfo, getCookie, llmInferenceGetStatus, llmInferenceSubmitTask } from '@/api/api.js'
+import { getMedicalRecord, updateMedicalRecord, deleteMedicalRecord, getUserInfo, getCookie } from '@/api/api.js'
 import { errHandle, successHandle, msgHandle } from '@/utils/tools.js'
+import { defineAsyncComponent } from 'vue'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
 import MarkdownEditorComponents from '@/components/modules/MarkdownEditorComponents.vue'
@@ -152,7 +140,7 @@ import "@/assets/css/colorful_div.css"
 
 export default {
   name: 'MedicalRecordInner',
-  components: { MarkdownEditorComponents },
+  components: { MarkdownEditorComponents, ReportDialogs: defineAsyncComponent(() => import('./MultimodalDiagnosis.vue')) },
   data() {
     return {
       loading: true,
@@ -165,10 +153,7 @@ export default {
       showEditModal: false,
       saving: false,
       editForm: { medrecAbstract: '', medrecState: '0', medrecContent: { html: '', md: '' } },
-      mri_aiAncillaryAnalysisDialogVisible: false,
-      mri_aiAncillaryAnalysisLoading: false,
-      mri_aiAncillaryAnalysisResultRendered: '',
-      mri_aiAncillaryAnalysisTitle: ''
+      openedReportId: ''
     }
   },
   computed: {
@@ -178,6 +163,7 @@ export default {
     }
   },
   mounted() { this.loadUserInfo() },
+  watch: { '$route.query.medrecId'() { this.openedReportId = ''; this.loadMedicalRecord(); } },
   methods: {
     async loadUserInfo() {
       try {
@@ -199,8 +185,7 @@ export default {
         if (!medrecId) { errHandle('病历ID无效'); this.goBack(); return }
         const res = await getMedicalRecord(medrecId)
         if (res.data.code === 0) { this.medicalRecord = res.data.medicalRecord; this.hasPermission = true; this.canEdit = this.userRole === 'doctor' && !this.medicalRecord.medrecId.startsWith('MR-RPT-') }
-        else if (res.data.code === 2) { this.hasPermission = false }
-        else { errHandle('获取病历详情失败：' + res.data.msg) }
+        else { this.medicalRecord = null; this.hasPermission = false }
       } catch (error) { errHandle('加载病历详情时出错：' + error.message) }
       finally { this.loading = false }
     },
@@ -219,7 +204,7 @@ export default {
         }).catch(() => false)
         if (!confirmed) return
         const res = await deleteMedicalRecord(this.medicalRecord.medrecId)
-        if (res.data.code === 0) { successHandle('病历已删除'); this.$router.push('/main/MedicalRecordOverview') }
+        if (res.data.code === 0) { successHandle('病历已删除'); this.goBack(false) }
         else { errHandle('删除失败：' + res.data.msg) }
       } catch (e) { errHandle('删除病历时出错：' + e.message) }
     },
@@ -234,44 +219,17 @@ export default {
       } catch (error) { errHandle('保存病历时出错：' + error.message) }
       finally { this.saving = false }
     },
-    goBack() { this.$router.push('/main/MedicalRecordOverview') },
+    goBack(focusCase = true) {
+      if (this.userRole === 'patient') return this.$router.push({name:'PatientHistory'});
+      return this.$router.push({name:'MedicalRecordOverview', query:{patient:this.$route.query.patient,
+        case:focusCase ? this.$route.query.medrecId : undefined}});
+    },
     getStateText(state) { const m = { '0': '正常生效', '1': '已痊愈', '2': '慢性管理' }; return m[state] || '未知' },
     formatTime(ts) {
       const d = new Date(parseInt(ts) * 1000)
       return d.toLocaleString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
     },
-    mri_aiAncillaryAnalysisDiagnosis() {
-      this.mri_aiAncillaryAnalysisTitle = '🧠 智能诊断'
-      this.mri_aiAncillaryAnalysisDialogVisible = true
-      this.mri_aiAncillaryAnalysisLoading = true
-      this.mri_aiAncillaryAnalysisResultRendered = ''
-      const prompt = '辅助诊断任务。以下内容是患者的病历，请你深度挖掘病历信息，从医学专业角度和逻辑方面展开论述辅助分析病情，充分阐述理由并给出详细的治疗建议。\n病历内容：' + this.renderedContent
-      this._runAI(prompt)
-    },
-    mri_aiAncillaryAnalysisRecommendations() {
-      this.mri_aiAncillaryAnalysisTitle = '💊 药物推荐'
-      this.mri_aiAncillaryAnalysisDialogVisible = true
-      this.mri_aiAncillaryAnalysisLoading = true
-      this.mri_aiAncillaryAnalysisResultRendered = ''
-      const prompt = '医药推荐任务。以下内容是患者的病历，请你深度挖掘病历信息，从医学专业角度和逻辑方面，辅助医师给出详细的推荐药物清单和治疗建议。\n病历内容：' + this.renderedContent
-      this._runAI(prompt)
-    },
-    _runAI(prompt) {
-      llmInferenceSubmitTask([], prompt).then((res) => {
-        if (res.data.code != 0) { errHandle('未成功发送数据：' + res.data.msg); this.mri_aiAncillaryAnalysisLoading = false; return }
-        const task_id = res.data.taskId
-        const timer = setInterval(() => {
-          llmInferenceGetStatus(task_id).then((res2) => {
-            if (res2.data.code != 0) { clearInterval(timer); errHandle('未成功获取响应：' + res2.data.msg); this.mri_aiAncillaryAnalysisLoading = false; return }
-            if (res2.data.taskStatus == 0) {
-              clearInterval(timer)
-              this.mri_aiAncillaryAnalysisResultRendered = res2.data.taskResult
-              this.mri_aiAncillaryAnalysisLoading = false
-            }
-          })
-        }, 3500)
-      }).catch((error) => { errHandle('AI分析执行失败：' + error); this.mri_aiAncillaryAnalysisLoading = false })
-    }
+
   }
 }
 </script>
@@ -280,8 +238,9 @@ export default {
 /* === 全宽容器 === */
 .mri-wrapper {
   width: 100%;
-  min-height: 100vh;
-  background: linear-gradient(160deg, #e8edf5 0%, #d5dce8 30%, #c8d6e5 60%, #e0e6f0 100%);
+  min-height: 0;
+  overflow: auto;
+  background: var(--mm-background,#f1f7fd);
 }
 .mri-container {
   padding: 1.5rem 2rem 2.5rem;

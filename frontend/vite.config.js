@@ -24,6 +24,8 @@ console.log("* Version: 1.0.0");
 console.log("──────────────────────────────────────────────────");
 console.log();
 
+const apiProxy = process.env.MMADS_API_PROXY_TARGET || 'http://127.0.0.1:8000';
+
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [
@@ -39,9 +41,9 @@ export default defineConfig({
     host: 'localhost', // 监听所有地址
     port: 8092, // 指定启动端口
     open: false,
-    proxy: { '/api': 'http://127.0.0.1:8000' },
+    proxy: { '/api': apiProxy },
   },
-  preview: { proxy: { '/api': 'http://127.0.0.1:8000' } },
+  preview: { proxy: { '/api': apiProxy } },
   // logger: {
   //   level: 'error', // 默认只输出错误日志
   //   customLogger: {

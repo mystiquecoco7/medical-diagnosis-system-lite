@@ -7,11 +7,23 @@ from fastapi import HTTPException
 
 from database import get_db
 from clinical_workflow import allow_cloud
+from modules.diagnosis_engine.local_medgemma import EVIDENCE_ID as MEDGEMMA_EVIDENCE_ID, medgemma_evidence
 
 
 # Deep review has at most two sequential model request stages.
 LEASE_SECONDS = 120
 MAX_RUNNING = 2
+PATIENT_DRAFT_VERSION = 1
+
+
+def structured_review_evidence(cards, local_medgemma):
+    evidence = [
+        {key: item[key] for key in ("id", "kind", "title", "value", "detail", "evidence_ids") if key in item}
+        for item in cards if item["id"] not in {"IA", MEDGEMMA_EVIDENCE_ID}
+    ]
+    if card := medgemma_evidence(local_medgemma):
+        evidence.append(card)
+    return evidence
 
 
 def review_job_state(row):
@@ -35,13 +47,20 @@ def claim_review(report_id, mode, doctor_id):
         if not report or not report["analysis_details"]:
             raise HTTPException(404, "未找到可复核的报告")
         analysis = json.loads(report["analysis_details"])
-        if not allow_cloud(conn, report_id, analysis.get("assigned_patient_id")):
-            raise HTTPException(403, "患者尚未授权本次云端处理或已撤回")
+        if not allow_cloud(conn, report_id, doctor_id):
+            raise HTTPException(403, "当前医师无权对这份报告发起会诊")
+        evidence = structured_review_evidence(analysis["evidence"], analysis.get("local_medgemma"))
         result = conn.execute(
             "SELECT result_json FROM diagnosis_reviews WHERE report_id = ? AND mode = ?", (report_id, mode)
         ).fetchone()
         if result:
-            return {"status": "completed", "result": {**json.loads(result["result_json"]), "cached": True}}, None
+            saved = json.loads(result["result_json"])
+            has_current_image_evidence = saved.get("medgemma_included") or all(
+                card["id"] != MEDGEMMA_EVIDENCE_ID for card in evidence
+            )
+            has_current_patient_draft = mode != "deep" or saved.get("patient_draft_version") == PATIENT_DRAFT_VERSION
+            if has_current_image_evidence and has_current_patient_draft:
+                return {"status": "completed", "result": {**saved, "cached": True}}, None
         job = conn.execute(
             "SELECT * FROM diagnosis_review_jobs WHERE report_id = ? AND mode = ?", (report_id, mode)
         ).fetchone()
@@ -63,11 +82,7 @@ def claim_review(report_id, mode, doctor_id):
                 status = 'running', stage = excluded.stage, expires_at = excluded.expires_at, result_json = NULL
         """, (report_id, mode, attempt, stage, now + LEASE_SECONDS))
 
-    evidence = [
-        {key: item[key] for key in ("id", "kind", "title", "value", "detail")}
-        for item in analysis["evidence"]
-    ]
-    return {"status": "running", "stage": stage}, (report_id, mode, attempt, evidence)
+    return {"status": "running", "stage": stage}, (report_id, mode, attempt, doctor_id, evidence)
 
 
 def update_job_stage(report_id, mode, attempt, stage):
@@ -86,7 +101,8 @@ def finish_review(report_id, mode, attempt, result):
             WHERE report_id = ? AND mode = ? AND attempt_id = ?
         """, (result["status"], stored, report_id, mode, attempt))
         if updated.rowcount and result["status"] == "completed":
-            conn.execute("INSERT INTO diagnosis_reviews VALUES (?, ?, ?)", (report_id, mode, stored))
+            conn.execute("""INSERT INTO diagnosis_reviews (report_id, mode, result_json) VALUES (?, ?, ?)
+                ON CONFLICT (report_id, mode) DO UPDATE SET result_json=excluded.result_json""", (report_id, mode, stored))
 
 
 def get_review_job(report_id, mode, doctor_id):

@@ -7,7 +7,7 @@ import ForumInnerHeader from "@/components/modules/ForumInnerHeader.vue";
 import { ChatDotRound, Clock, InfoFilled, Promotion, PictureFilled, 
   Delete, Pointer, ChatLineRound, Star } from "@element-plus/icons-vue";
 import { convertTime, convertTimeChinese, errHandle, msgHandle, openNewTab, successHandle } from "@/utils/tools";
-import { getCookie, getPostContent, getPostList, getUserAvatar, getUserInfo, getForumInfo, praisePost, deletePost, sendPost } from "@/api/api";
+import { getCookie, getPostContent, getPostList, getUserInfo, getForumInfo, praisePost, deletePost, sendPost } from "@/api/api";
 
 export default
 {
@@ -29,6 +29,7 @@ export default
   {
     return{
       fo_userId:getCookie('userId') || '',
+      fo_role:getCookie('role'),
       loading:false,
       ForumName:"正在加载...",
       ForumImgData:'/images/mkty_icon.png',
@@ -38,196 +39,57 @@ export default
       ForumInner_Context:'',
       ForumInner_ContextImage:[],
       ForumInner_PostList:[],
-      ForumInner_Arr:[{"userAvatar":"", "userName":"加载中...", "userFrom": "加载中...", "userType": "加载中...", "postTextContent": "加载中...", "postImageContent": [], "postPraiseNumber": 0, "postCreateTime": "加载中...","floor": 0, "postPosterId": 8, "userDescription": "加载中...", "postId":0, "postCreateTimeNumber": 0}],
+      ForumInner_Arr:[],
     }
   },
   methods:
   {
-    fi_loadPage()
-    {
-      getForumInfo(parseInt(this.$route.query.forumId)).then(res=>{
-        if(res.data.code!=0){
-          errHandle(res.data.msg);
-          return;
-        }
-        this.ForumName = res.data.forumInfo.forumName;
-        this.ForumInner_CreateTime = convertTimeChinese(res.data.forumInfo.forumCreateTime * 1000);
-        const forumType = parseInt(res.data.forumInfo.forumType);
-        if (forumType == 0) {
-          this.ForumInner_Attrib = "医学知识论坛";
-        } else if (forumType == 1) {
-          this.ForumInner_Attrib = "病情讨论区";
-        } else {
-          this.ForumInner_Attrib = "其它论坛"; 
-        }
-      }).catch(err=>{
-        errHandle(err);
-      })
-
+    async fi_loadPage() {
       this.loading = true;
       this.ForumInner_Arr = [];
-      const forum_id = parseInt(this.ForumInner_Id);
-      getPostList(this.ForumInner_Id).then(async (res)=>{
-        if(res.data.code!=0){
-          errHandle(res.data.msg);
-          return;
+      try {
+        const info = await getForumInfo(this.ForumInner_Id);
+        if (info.data.code !== 0) throw new Error(info.data.msg);
+        const forum = info.data.forumInfo;
+        this.ForumName = forum.forumName;
+        this.ForumInner_CreateTime = convertTimeChinese(forum.forumCreateTime * 1000);
+        this.ForumInner_Attrib = {0: "医学知识论坛", 1: "病情讨论区"}[forum.forumType] || "其它论坛";
+        const list = await getPostList(this.ForumInner_Id);
+        if (list.data.code !== 0) throw new Error(list.data.msg);
+        this.ForumInner_PostList = list.data.postList;
+        const authors = new Map();
+        const posts = [];
+        for (const postId of this.ForumInner_PostList) {
+          const response = await getPostContent(postId);
+          if (response.data.code !== 0) continue;
+          const post = response.data;
+          if (!authors.has(post.postPosterId)) {
+            const authorResponse = await getUserInfo(post.postPosterId);
+            authors.set(post.postPosterId, authorResponse.data.userInfo || {});
+          }
+          const author = authors.get(post.postPosterId);
+          posts.push({
+            userAvatar: author.userAvatar || '/images/null_avatar.jpg',
+            userName: author.userName || '未知用户',
+            userFrom: (author.userFrom || '').slice(0, 20),
+            userType: {doctor: '医师', patient: '患者', admin: '管理员', doctor_pending: '待审核医师'}[author.role] || '未知',
+            userDescription: (author.userDescription || '').slice(0, 12),
+            postTextContent: post.postContent.content,
+            postImageContent: post.postContent.images,
+            postPraiseNumber: post.postPraiseNumber,
+            postId: post.postId,
+            postCreateTime: convertTimeChinese(post.postCreateTime * 1000),
+            postCreateTimeNumber: post.postCreateTime,
+            postPosterId: post.postPosterId,
+          });
         }
-        this.ForumInner_PostList = res.data.postList;
-        for (const item of this.ForumInner_PostList) {
-          const res02 = await getPostContent(item);
-            if(res02.data.code!=0){
-              errHandle(res02.data.msg);
-              continue;
-            }
-            getUserInfo(res02.data.postPosterId).then(res03=>{
-              if(res03.data.code!=0){
-                errHandle(res03.data.msg);
-                return;
-              }
-              getUserAvatar(res02.data.postPosterId).then(res04=>{
-                if(res04.data.code!=0){
-                  errHandle(res04.data.msg);
-                  return;
-                }
-
-                var userFrom = res03.data.userInfo.userFrom || '';
-                var userType = res03.data.userInfo.userType;
-                var userDescription = res03.data.userInfo.userDescription || '';
-                if (userFrom.length > 20) {
-                  userFrom = userFrom.substring(0, 20) + "...";
-                }
-                userDescription = userDescription.substring(0, 12) + "...";
-                if(userType == 0 || userType === '0'){
-                  userType = "患者";
-                }
-                else if(userType == 1 || userType === '1'){
-                  userType = "医师";
-                }
-                else if(userType == 2 || userType === '2'){
-                  userType = "其他人员";
-                }
-                this.ForumInner_Arr.push({
-                  "userAvatar": res04.data.userAvatar,
-                  "userName": res03.data.userInfo.userName,
-                  "userFrom": userFrom,
-                  "userType": userType,
-                  "userDescription": userDescription,
-                  "postTextContent": res02.data.postContent.content,
-                  "postImageContent": res02.data.postContent.images,
-                  "postPraiseNumber": res02.data.postPraiseNumber,
-                  "postId": res02.data.postId,
-                  "postCreateTime": convertTimeChinese(res02.data.postCreateTime * 1000),
-                  "postCreateTimeNumber": res02.data.postCreateTime,
-                  "floor": 0,
-                  "postPosterId": res02.data.postPosterId,
-                });
-                this.ForumInner_Arr.sort((b, a) => parseInt(a.postCreateTimeNumber) - parseInt(b.postCreateTimeNumber));
-              });
-            });
-          
-        };
-      });
-      this.loading = false;
-
-// this.loading = true;
-// this.ForumInner_Arr = [];
-// const forum_id = parseInt(this.$route.query.forumId);
-// if (forum_id == undefined) {
-//   errHandle("出错：无法获取论坛编号！");
-//   this.loading = false;
-//   return;
-// }
-
-// this.ForumInner_Id = forum_id;
-
-// // 创建一个数组来收集所有嵌套的Promise
-// const allPromises = [];
-
-// getPostList(this.ForumInner_Id).then(res => {
-//   if (res.data.code != 0) {
-//     errHandle(res.data.msg);
-//     this.loading = false;
-//     return;
-//   }
-
-//   this.ForumInner_PostList = res.data.postList;
-  
-//   // 收集每个帖子的Promise
-//   const postPromises = this.ForumInner_PostList.map(item => {
-//     return getPostContent(parseInt(item)).then(res02 => {
-//       if (res02.data.code != 0) {
-//         errHandle(res02.data.msg);
-//         return; // 继续执行其他帖子
-//       }
-      
-//       // 收集用户信息和头像的Promise
-//       return Promise.all([
-//         getUserInfo(parseInt(res02.data.postPosterId)),
-//         getUserAvatar(parseInt(res02.data.postPosterId))
-//       ]).then(([res03, res04]) => {
-//         if (res03.data.code != 0) {
-//           errHandle(res03.data.msg);
-//         }
-//         if (res04.data.code != 0) {
-//           errHandle(res04.data.msg);
-//         }
-//         var userFrom = res03.data.userInfo.userFrom;
-//         var userType = res03.data.userInfo.userType;
-//         var userDescription = res03.data.userInfo.userDescription;
-//         if (userFrom.length > 20) {
-//           userFrom = userFrom.substring(0, 20) + "...";
-//         }
-//         userDescription = userDescription.substring(0, 12) + "...";
-//         if(parseInt(userType) == 0){
-//           userType = "患者";
-//         }
-//         else if(parseInt(userType) == 1){
-//           userType = "医师"; 
-//         }
-//         else if(parseInt(userType) == 2){
-//           userType = "其他人员"; 
-//         }
-//         this.ForumInner_Arr.push({
-//           "userAvatar": res04.data.userAvatar,
-//           "userName": res03.data.userInfo.userName,
-//           "userFrom": userFrom,
-//           "userType": userType,
-//           "userDescription": userDescription,
-//           "postTextContent": res02.data.postContent.content,
-//           "postImageContent": res02.data.postContent.images,
-//           "postPraiseNumber": res02.data.postPraiseNumber,
-//           "postId": res02.data.postId,
-//           "postCreateTime": convertTimeChinese(res02.data.postCreateTime * 1000),
-//           "postCreateTimeNumber": res02.data.postCreateTime,
-//           "floor": 0,
-//           "postPosterId": res02.data.postPosterId,
-//         });
-//         this.ForumInner_Arr.sort((b, a) => parseInt(a.postCreateTimeNumber) - parseInt(b.postCreateTimeNumber));
-//       });
-//     });
-//   });
-
-//   // 将帖子Promise添加到总Promise数组
-//   allPromises.push(Promise.all(postPromises));
-// }).catch(err => {
-//   errHandle(err);
-//   this.loading = false;
-// });
-
-// // 等待所有Promise完成
-// Promise.all(allPromises)
-//   .then(() => {
-//     var floorCount = 0;
-//     this.ForumInner_Arr.forEach(item => {
-//       floorCount++;
-//       item.floor = floorCount;
-//     });
-//     this.loading = false;
-//   })
-//   .catch(err => {
-//     errHandle(err);
-//     this.loading = false;
-//   });
+        this.ForumInner_Arr = posts.sort((a, b) => b.postCreateTimeNumber - a.postCreateTimeNumber);
+      } catch (error) {
+        errHandle(error.response?.data?.detail || error.message);
+        if ([403, 404].includes(error.response?.status)) this.$router.push('/main/Forum');
+      } finally {
+        this.loading = false;
+      }
     },
     openNewTab(url)
     {
@@ -240,12 +102,12 @@ export default
     praise(item)
     {
       const postId = item.postId;
-      item.postPraiseNumber++;
       praisePost(parseInt(postId)).then(res=>{
         if(res.data.code!=0){
           errHandle("点赞未成功："+res.data.msg);
           return;
         }
+        item.postPraiseNumber++;
         successHandle("点赞成功！");
       }).catch(err=>{
         errHandle("点赞未成功："+err);
@@ -353,61 +215,21 @@ export default
         this.ForumInner_Context = '';
         this.ForumInner_ContextImage = [];
         this.fi_loadPage();
-        successHandle("发布成功！");
-      })
-    },
-    checkPermission() {
-      getForumInfo(parseInt(this.ForumInner_Id)).then(res => {
-        const forumPermission = parseInt(res.data.forumInfo.forumPermission);
-        getUserInfo(this.fo_userId).then(res01=>{
-          if(res01.data.code!=0){
-            errHandle("用户信息读取错误："+res01.data.msg);
-            return "error";
-          }
-          const rawUserType = res01.data.userInfo.userType;
-          var userType = null;
-          const userTypeNum = parseInt(rawUserType);
-          if (!isNaN(userTypeNum)) {
-            switch (userTypeNum) {
-              case 0: userType = "患者"; break;
-              case 1: userType = "医师"; break;
-              case 2: userType = "其他"; break;
-            }
-          } else if (typeof rawUserType === 'string' && rawUserType.includes('管理')) {
-            userType = "管理员";
-          }
-          console.log("用户类型："+userType);
-          console.log("论坛权限："+forumPermission);
-          if(userType!="医师" && userType!="管理员" && forumPermission==1){
-            errHandle('对不起，您不是医师，无权访问仅医师可参与的论坛。');
-            msgHandle("对不起，您不是医师，无权访问仅医师可参与的论坛。您将被重定向至论坛概览页面。");
-            setTimeout(()=>{this.$router.push({path:"/main/Forum"});},1234);
-            return "error";
-          }
-          if(userType!="患者" && userType!="管理员" && forumPermission==2){
-            errHandle('对不起，您不是患者，无权访问仅患者可参与的论坛。');
-            msgHandle("对不起，您不是患者，无权访问仅患者可参与的论坛。您将被重定向至论坛概览页面。");
-            setTimeout(()=>{this.$router.push({path:"/main/Forum"});},1234);
-            return "error";
-          }
-        });
-      });
+        successHandle(res.data.msg);
+      }).catch(error => errHandle(error.response?.data?.detail || error.message))
     }
   },
-  mounted()
+  async mounted()
   {
     const forum_id = parseInt(this.$route.query.forumId);
-    if(forum_id!=undefined){ 
+    if(Number.isInteger(forum_id) && forum_id > 0){
       this.ForumInner_Id = forum_id;
     }
     else{
       errHandle("出错：无法获取论坛编号！");
       return; 
     }
-    const result = this.checkPermission();
-    if(result != "error"){
-      this.fi_loadPage();
-    }
+    await this.fi_loadPage();
   }
 }
 </script>
@@ -489,7 +311,7 @@ export default
                 <span>操作：</span>
                 <span @click="praise(item)" class="ForumInner-Upvote-Btn" style="text-decoration: underline;"><el-icon><Pointer /></el-icon>点赞</span>&nbsp;&nbsp;
                 <span @click="reply(item.userName);" class="ForumInner-Reply-Btn" style="text-decoration: underline;"><el-icon><ChatLineRound /></el-icon>回复</span>&nbsp;&nbsp;
-                <el-popconfirm title="您确定删除吗？" @confirm="deletePost(item.postId);" @cancel="" v-if="item.postPosterId==this.fo_userId">
+                <el-popconfirm title="您确定删除吗？" @confirm="deletePost(item.postId);" @cancel="" v-if="item.postPosterId == fo_userId || fo_role === 'admin'">
                   <template #reference>
                     <span>
                       <el-icon size="small" color="red" style="cursor: pointer; font-weight: bold;"><Delete /></el-icon>

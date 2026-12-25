@@ -55,7 +55,7 @@
             <h3 @click="showEntityDetail(entity)" class="entity-title">{{ entity.keName }}</h3>
             <div class="entity-meta">
               <span class="create-time">
-                <el-icon><Clock /></el-icon>创建时间：{{ formatTime(entity.keCreateTime) }}
+                <el-icon><Clock /></el-icon>创建时间：{{ formatTime(entity.createdAt) }}
               </span>
             </div>
           </div>
@@ -66,7 +66,7 @@
           <div class="entity-actions">
             <button @click="showEntityDetail(entity)" class="action-btn detail-btn">查看详情</button>
             <button @click="downloadEntity(entity.keId)" class="action-btn download-btn">下载</button>
-            <button @click="favoriteEntity(entity.keId)" class="action-btn favorite-btn">收藏</button>
+            <button @click="toggleFavorite(entity)" :disabled="favoriteBusy.includes(entity.keId)" class="action-btn favorite-btn">{{ entity.isFavorited ? '已收藏 · 取消' : '收藏' }}</button>
           </div>
         </div>
       </div>
@@ -148,13 +148,14 @@
           <div class="entity-header">
             <h3 @click="showEntityDetail(entity)" class="entity-title">{{ entity.keName }}</h3>
             <div class="entity-meta">
-              <span><el-icon><Clock /></el-icon>创建时间：{{ formatTime(entity.keCreateTime) }}</span>
+              <span><el-icon><Clock /></el-icon>创建时间：{{ formatTime(entity.createdAt) }}</span>
             </div>
           </div>
           <div class="entity-abstract"><el-icon><EditPen /></el-icon>{{ entity.keAbstract || '暂无描述' }}</div>
           <div class="entity-actions">
             <button @click="showEntityDetail(entity)" class="action-btn detail-btn">查看详情</button>
             <button @click="downloadEntity(entity.keId)" class="action-btn download-btn">下载</button>
+            <button @click="toggleFavorite(entity)" :disabled="favoriteBusy.includes(entity.keId)" class="action-btn favorite-btn">取消收藏</button>
           </div>
         </div>
       </div>
@@ -174,11 +175,11 @@
         <div class="modal-body">
           <div class="detail-item">
             <label><b>创建时间：</b></label>
-            <span>{{ formatTime(selectedEntity.keCreateTime) }}</span>
+            <span>{{ formatTime(selectedEntity.createdAt) }}</span>
           </div>
           <div class="detail-item">
             <label><b>文件类型：</b></label>
-            <span>{{ getFileTypeName(selectedEntity.keFileType) }}</span>
+            <span>{{ getFileTypeName(selectedEntity.fileType) }}</span>
           </div>
           <div class="detail-item">
             <label><b>概要描述：</b></label>
@@ -213,6 +214,7 @@
         </div>
         <div class="modal-footer">
           <button @click="downloadEntity(selectedEntity.keId)" class="action-btn download-btn">下载文件</button>
+          <button @click="toggleFavorite(selectedEntity)" :disabled="favoriteBusy.includes(selectedEntity.keId)" class="action-btn favorite-btn">{{ selectedEntity.isFavorited ? '取消收藏' : '收藏' }}</button>
           <button @click="closeDetailModal" class="action-btn cancel-btn">关闭</button>
         </div>
       </div>
@@ -232,7 +234,8 @@ import {
   createKnowledgeEntity, 
   searchKnowledgeEntities, 
   downloadKnowledgeEntity, 
-  favoriteKnowledgeEntity, 
+  favoriteKnowledgeEntity,
+  unfavoriteKnowledgeEntity,
   getUserFavorites, 
   searchKnowledgePieces,
   convertBlobToBase64,
@@ -262,6 +265,7 @@ export default {
       
       // 收藏相关
       favorites: [],
+      favoriteBusy: [],
       
       // 详情弹窗相关
       showDetailModal: false,
@@ -403,16 +407,24 @@ export default {
     },
 
     // 收藏知识实体
-    async favoriteEntity(keId) {
+    async toggleFavorite(entity) {
+      const keId = entity.keId
+      if (this.favoriteBusy.includes(keId)) return
+      this.favoriteBusy.push(keId)
       try {
-        const response = await favoriteKnowledgeEntity(keId)
-        if (response.data.code === 0) {
-          msgHandle('收藏成功')
-        } else {
-          errHandle(response.data.msg)
-        }
+        const response = await (entity.isFavorited ? unfavoriteKnowledgeEntity : favoriteKnowledgeEntity)(keId)
+        if (response.data.code !== 0) throw new Error(response.data.msg)
+        const isFavorited = response.data.isFavorited
+        entity.isFavorited = isFavorited
+        for (const row of this.entities) if (row.keId === keId) row.isFavorited = isFavorited
+        if (this.selectedEntity.keId === keId) this.selectedEntity.isFavorited = isFavorited
+        if (!isFavorited) this.favorites = this.favorites.filter(row => row.keId !== keId)
+        else if (this.currentTab === 'favorites') await this.loadUserFavorites()
+        msgHandle(response.data.msg)
       } catch (error) {
-        errHandle('收藏失败：' + error.message)
+        errHandle(error.response?.data?.detail || error.message)
+      } finally {
+        this.favoriteBusy = this.favoriteBusy.filter(id => id !== keId)
       }
     },
 

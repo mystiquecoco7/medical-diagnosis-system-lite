@@ -4,7 +4,7 @@
 <!-- 修改日期：2025年03月02日 -->
 <script>
 import { errHandle, msgHandle, writeImgDataFunc, convertTime, openNewTab } from "@/utils/tools";
-import { convertBlobToBase64, logout, getCookie, 
+import { logout, getCookie,
   getMailList, getMailList_Reverse, addMailItem, modifyUserAvatar,
   modifyUserPassword, deleteMailItem, getUserAvatar, getUserInfo } from "@/api/api";
 import "@/assets/css/file_input.css";
@@ -39,15 +39,12 @@ export default
         userAvatar:'/images/null_avatar.jpg',
         userRegisterTime:0,
         loading:true,  // 临时先改成未加载状态
-        images:[], // 预加载的背景图片数据
-        timer:null,  // 背景切换定时器
         passwordFormVisible:false,  // 修改密码弹窗打开状态
         avatarFormVisible:false,  // 修改头像弹窗打开状态
         mailFormVisible:false,  // 查看留言弹窗打开状态
         mailToOtherFormVisible:false,  // 给TA留言弹窗打开状态
         mailFormLoading:false,  // 留言表单加载状态
         mailToLoading:false,  // 给TA留言表单加载状态
-        backgroundImageNumber:7,  // 服务器中预设的背景图片总数量
         mailFormArray:[],  // 接收到的留言数据
         mailToArray:[],  // 发送的留言数据
         mailActiveName:'', 
@@ -79,7 +76,7 @@ export default
         if(this.userSexPermission === 1 && this.userId!==this.aimUserId){
           return "<未公开>"
         }
-        return {0: '男', 1: '女', '男':'男', '女':'女', '其他':'其他', '未说明':'未说明'}[this.userSex] ?? '未填写';
+        return {0: '男', 1: '女', '男':'男', '女':'女'}[this.userSex] ?? '待填写';
       },
       userAge_text() {
         if(this.userAgePermission === 1 && this.userId!==this.aimUserId){
@@ -120,42 +117,9 @@ export default
         return `${year}年${month}月${day}日`;
       }
     },
-    beforeUnmount(){
-      clearInterval(this.timer);  // 清除掉切换背景图片的定时器。
-    },
     methods:
       {
-        ChangeBackground(){
-          const randomIndex=parseInt(Math.random() * this.images.length);
-          const mainBody=this.$refs.PersonalPageMainDiv;
-          mainBody.style.backgroundImage = `url(${this.images[randomIndex]})`;
-          mainBody.style.backgroundRepeat='no-repeat';
-          mainBody.style.backgroundSize='cover';
-        },
-        async preloadImages() {
-          // console.log('preloadImages');
-          this.images = []; // 清空数组，确保每次调用时都是新的数据
-          for (let i = 1; i <= this.backgroundImageNumber; i++) {
-            try {
-              const imageUrl = `../../images/0${i}.webp`;
-              const response = await fetch(imageUrl);
-              if (!response.ok) {
-                throw new Error(`Failed to fetch image: ${imageUrl}`);
-              }
-              const blob = await response.blob();
-              const base64String = await convertBlobToBase64(blob);
-              this.images.push(base64String);
-            } 
-            catch (error) {
-              console.error('Error loading image:', error);
-            }
-          }
-        },
         loadPage(){
-          this.preloadImages().then(() => {
-            this.ChangeBackground();
-            this.timer = setInterval(() => this.ChangeBackground(), 11111);
-          });
           this.userId=getCookie('userId');
           const aimUserId=this.$route.query.userId;
           if(aimUserId===null||aimUserId===undefined){
@@ -450,7 +414,7 @@ export default
 }
 </script>
 <template>
-    <div id="PersonalPage-MainDiv" ref="PersonalPageMainDiv">
+    <div id="PersonalPage-MainDiv">
         <div id="PersonalPage-Div01">
           <div id="PersonalPage-Div02">
             <!-- <img id="PersonalPage-Image01" :src="userAvatar"> -->
@@ -707,17 +671,17 @@ export default
   display: flex;
   padding-top: 0.4rem;
   padding-bottom: 0.4rem;
-  background-color: rgba(0,0,0,0.05);
+  background-color: #fff;
   word-wrap: break-word;
   word-break: break-all;
 }
 .PersonalPage-TableItem:nth-of-type(2n)
 {
-  background-color: rgba(0,0,0,0.15);
+  background-color: var(--mm-accent-light, #edf5fc);
 }
 .PersonalPage-TableItem:hover
 {
-  background-color: rgba(0,0,0,0.35);
+  background-color: var(--mm-rail, #e6eff8);
   transition: background-color 0.22s ease-in-out;
   font-weight: bold;
 }
@@ -725,21 +689,16 @@ export default
 {
     width: 100%;
     text-align: center;
-    /* background-image: url('../../assets/images/01.jpg'); */
-    background-size: cover;
-    background-attachment: fixed;
     overflow: auto;
-    transition: background-image 1.111s ease-in-out;
-    background-color: rgba(0, 0, 0, 0.48); /* 白色背景，透明度为0.5 */
-    background-blend-mode: overlay; /* 混合模式 */
+    background: var(--mm-background,#f1f7fd);
+    color: var(--mm-ink,#172e47);
 }
 
 #PersonalPage-Div01
 {
     display: flex;
-    margin-top: 4rem;
-    margin-left: 12rem;
-    margin-right: 12rem;
+    margin: var(--mm-gutter, 20px) auto 12px;
+    width: min(960px, calc(100% - 2 * var(--mm-gutter, 20px)));
 }
 #PersonalPage-Div02
 {
@@ -753,29 +712,26 @@ export default
     height: 4rem;
     width: 4rem;
     background-size: cover;
-    box-shadow: 0 0.35rem 0.35rem 0 rgba(0,0,0,0.5);
+    border: 1px solid var(--mm-border,#d6e4f2);
 }
 #PersonalPage-Div03
 {
     flex-grow: 8;
     padding: 0.4rem;
-    font-size: 1.8rem;
-    opacity: 0.85;
-    font-family: font01;
-    text-shadow: #b5b5f5 2px 2px;
+    font-size: clamp(16px,2vw,24px);
 }
 #PersonalPage-Card01
 {
-    box-shadow: 0 0.2rem 0.2rem 0 rgba(0,0,0,0.35);
-    background-image:  linear-gradient(to right, white, rgb(166, 234, 255));
-    font-weight: bolder;
+    box-shadow: none;
+    border-color: var(--mm-border,#d6e4f2);
+    background: var(--mm-accent-light,#eaf4ff);
+    color: var(--mm-ink,#172e47);
+    font-weight: 700;
 }
 #PersonalPage-Div04
 {
-    margin-left: 12rem;
-    margin-right: 12rem;
-    font-size: larger;
-    opacity: 0.785;
+    margin: 0 auto 18px;
+    width: min(960px, calc(100% - 2 * var(--mm-gutter, 20px)));
 }
 #PersonalPage-Table01
 {

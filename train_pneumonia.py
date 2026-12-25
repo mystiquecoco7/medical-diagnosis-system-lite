@@ -6,6 +6,7 @@ import torch.optim as optim
 from torchvision import datasets, transforms, models
 from torch.utils.data import DataLoader
 from modules.image_analysis.image_processor import prepare_chest_image, PREPROCESS_PROFILE
+from utils.training_progress import training_progress
 
 def train_model():
     # ==================== 1. 数据预处理与增强（优化版） ====================
@@ -120,7 +121,7 @@ def train_model():
         epoch_val_acc = val_corrects.double() / len(image_datasets['val'])
 
         # 打印本轮训练与验证指标
-        print(f"Epoch {epoch+1:3d}/100")
+        training_progress("ResNet18 训练", epoch + 1, 100, f"验证准确率 {epoch_val_acc:.4f}", finished=True)
         print(f"  Train Loss: {epoch_train_loss:.4f} | Train Acc: {epoch_train_acc:.4f}")
         print(f"  Val   Loss: {epoch_val_loss:.4f} | Val   Acc: {epoch_val_acc:.4f}")
 

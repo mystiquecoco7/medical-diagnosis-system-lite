@@ -19,7 +19,7 @@ export default
   {
     return{
       fo_userId:getCookie("userId") || '',
-      fo_userTypeNumber:0,
+      fo_role: getCookie('role'),
       Search:Search,
       ForumData:[{"forumCreateTime": "2025年", "forumCreator": 1, "forumId": 2, "forumName": "测试论坛", "forumType": "医学知识论坛","forumPermission": "不限人员", "forumCreatorName":"加载中...","forumCreatorAvatar":"","forumCreatorType":"加载中","forumCreatorDescription":"加载中..."}],
       SearchBoxContext:'',
@@ -88,20 +88,11 @@ export default
                 }
                 const userInfo = res.data.userInfo;
                 const forumCreatorName = userInfo.userName;
-                var forumCreatorDescription = userInfo.userDescription;
+                var forumCreatorDescription = userInfo.userDescription || '';
                 if(forumCreatorDescription.length>12){
                   forumCreatorDescription = forumCreatorDescription.substring(0,12)+"...";
                 }
-                var forumCreatorType = null;userInfo.userType;
-                if(userInfo.userType == 0){
-                 forumCreatorType = "患者"; 
-                }
-                else if(userInfo.userType == 1){
-                  forumCreatorType = "医师"; 
-                }
-                else if(userInfo.userType == 2){
-                  forumCreatorType = "其他类型人员";  
-                }
+                const forumCreatorType = {doctor: "医师", patient: "患者", admin: "管理员", doctor_pending: "待审核医师"}[userInfo.role] || "未知";
                 item.forumCreatorType = forumCreatorType;
                 item.forumCreatorName = forumCreatorName;
                 item.forumCreatorDescription = forumCreatorDescription;
@@ -115,14 +106,14 @@ export default
                 item.forumCreatorAvatar = userAvatar;
               })
             })
-          })
+          }).catch(error => errHandle(error.response?.data?.detail || error.message))
         },
         fo_openModifyForumDialog(item)
         {
           this.fo_modify_dialogVisible=true;
           this.fo_modify_forumId=item.forumId;
           this.fo_modify_forumName=item.forumName;
-          this.fo_modify_dialogSelect_forumType=item.forumType;
+          this.fo_modify_dialogSelect_forumType=item.forumType === "医学知识论坛" ? "0" : "1";
         },
         fo_search()
         {
@@ -226,7 +217,7 @@ export default
               用户描述：{{ item.forumCreatorDescription }}
             </div>
           </el-popover>
-          <el-button style="margin-left: 0.5rem;" type="primary" size="small" plain @click="fo_openModifyForumDialog(item)" v-if="item.forumCreator==fo_userId">
+          <el-button style="margin-left: 0.5rem;" type="primary" size="small" plain @click="fo_openModifyForumDialog(item)" v-if="fo_role === 'admin'">
             修改论坛
           </el-button>
 

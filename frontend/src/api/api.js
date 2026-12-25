@@ -16,13 +16,13 @@ export
     saveLlmSession, getLlmSession, getLlmSessionList, deleteLlmSession, addForum, getForumList, deleteForum,
     modifyForumType, sendPost, getPostList, getPostContent, praisePost, deletePost, getForumInfo, exportChatToPDF, sendEmail,
     tsbbModelSubmitTask, tsbbInferenceGetStatus,
-    createKnowledgeEntity, searchKnowledgeEntities, downloadKnowledgeEntity, favoriteKnowledgeEntity, getUserFavorites, searchKnowledgePieces,  // 知识库管理相关API
+    createKnowledgeEntity, searchKnowledgeEntities, downloadKnowledgeEntity, favoriteKnowledgeEntity, unfavoriteKnowledgeEntity, getUserFavorites, searchKnowledgePieces,  // 知识库管理相关API
     getMedicalRecords, getMedicalRecord, createMedicalRecord, updateMedicalRecord, deleteMedicalRecord,  // 病历管理相关API
-    adminGetUsers, adminBanUser, adminGetPendingPosts, adminApprovePost, adminRejectPost, adminDeletePostPermanently,
+    adminGetUsers, adminBanUser, adminDeletePostPermanently,
     adminGetAllPosts, adminGetPendingProfileChanges, adminApproveProfileChange, adminRejectProfileChange,
     adminGetAllForums, adminDeleteForum,  // 管理员相关API
     adminGetSystemLog,  // 管理员查看系统日志
-    aiDiagnosis, drugRecommendation, exportReportPDF, getDiagnosisReports, getDiagnosisReportEvidence, associateDiagnosisReport, searchKnownPatients, queueDiagnosisReview, followDiagnosisReview, logout,
+    aiDiagnosis, drugRecommendation, exportReportPDF, getDiagnosisReports, getDiagnosisReportEvidence, associateDiagnosisReport, confirmDiagnosisGuidance, searchKnownPatients, queueDiagnosisReview, followDiagnosisReview, logout,
     clinicalGet, clinicalPost,
 }
 
@@ -123,6 +123,10 @@ function associateDiagnosisReport(reportId, patientId, review) {
     return axios.post(baseURL + '/associateDiagnosisReport', {reportId, patientId, ...review}, {headers: {'Authorization': getToken()}});
 }
 
+function confirmDiagnosisGuidance(reportId, conclusion, expectedVersion) {
+    return axios.post(baseURL + '/confirmDiagnosisGuidance', {reportId, conclusion, expectedVersion},
+        {headers: {'Authorization': getToken()}});
+}
 function clinicalGet(path, params = {}) {
     return axios.get(baseURL + '/clinical/' + path, {params, headers: {'Authorization': getToken()}});
 }
@@ -150,6 +154,14 @@ async function followDiagnosisReview(reportId, mode, signal, onState) {
     if (!response.ok || !response.body || !response.headers.get('content-type')?.includes('text/event-stream')) {
         throw new Error('无法连接复核进度');
     }
+    for await (const state of readSseData(response)) {
+        onState(state);
+        if (state.status !== 'running') return;
+    }
+    throw new Error('复核进度连接已关闭');
+}
+
+async function* readSseData(response) {
     let pending = '';
     for await (const chunk of response.body.pipeThrough(new TextDecoderStream())) {
         pending += chunk;
@@ -157,12 +169,9 @@ async function followDiagnosisReview(reportId, mode, signal, onState) {
         pending = lines.pop();
         for (const line of lines) {
             if (!line.startsWith('data:')) continue;
-            const state = JSON.parse(line.slice(5));
-            onState(state);
-            if (state.status !== 'running') return;
+            yield JSON.parse(line.slice(5));
         }
     }
-    throw new Error('复核进度连接已关闭');
 }
 
 function downloadResponse(response, filename) {
@@ -176,8 +185,8 @@ function downloadResponse(response, filename) {
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-async function exportReportPDF(reportId, version) {
-    const response = await axios.post(baseURL + '/exportReportPDF', {reportId, version}, {
+async function exportReportPDF(reportId, version, audience) {
+    const response = await axios.post(baseURL + '/exportReportPDF', {reportId, version, audience}, {
         headers: {'Authorization': getToken()}, responseType: 'blob',
     });
     if (response.data.type !== 'application/pdf' || await response.data.slice(0, 4).text() !== '%PDF') {
@@ -258,10 +267,33 @@ function addMailItem(mailItemContent, mailItemReceiverUserId)
 
 }
 
-function multimodalDiagnosisSubmitTask(data) {
+function multimodalDiagnosisSubmitTask(data, onProgress, signal) {
+    if (onProgress) return streamScreening(data, onProgress, signal);
     return axios.post(baseURL + '/multimodalDiagnosisSubmitTask', data, {
         headers: { 'Authorization': getToken() }
     });
+}
+
+async function streamScreening(data, onProgress, signal) {
+    const response = await fetch(baseURL + '/multimodalDiagnosisSubmitTask/events', {
+        method: 'POST',
+        headers: {'Authorization': getToken(), 'Content-Type': 'application/json', 'Accept': 'text/event-stream'},
+        body: JSON.stringify(data),
+        cache: 'no-store',
+        signal,
+    });
+    if (!response.ok) {
+        const error = await response.json().catch(() => null);
+        throw new Error(typeof error?.detail === 'string' ? error.detail : '无法启动分析');
+    }
+    if (!response.body || !response.headers.get('content-type')?.includes('text/event-stream')) {
+        throw new Error('服务器未返回筛查进度');
+    }
+    for await (const event of readSseData(response)) {
+        if (event.result) return {data: event.result};
+        if (event.stage) onProgress(event);
+    }
+    throw new Error('分析连接已中断，请先到历史报告查看是否已保存');
 }
 
 // 13. 多模态辅诊-查询任务状态
@@ -544,6 +576,10 @@ function favoriteKnowledgeEntity(keId) {
     });
 }
 
+function unfavoriteKnowledgeEntity(keId) {
+    return axios.post(baseURL + '/knowledge/unfavorite', {keId}, {headers: {'Authorization': getToken()}});
+}
+
 // 43. 获取用户收藏的知识实体
 function getUserFavorites() {
     return axios.get(baseURL + '/knowledge/favorites', {
@@ -567,10 +603,11 @@ function searchKnowledgePieces(keId, queryText, topK = 3) {
 }
 
 // 45. 获取用户相关的病历列表
-function getMedicalRecords() {
+function getMedicalRecords({includeScreening = false} = {}) {
     const userId = getCookie('userId') || '';
     return axios.post(baseURL + '/getMedicalRecords', {
-        userId: userId
+        userId: userId,
+        includeScreening
     }, {
         headers: {
             'Authorization': getToken()
@@ -652,29 +689,6 @@ function adminBanUser(adminId, targetUserId, action) {
 }
 
 // 51. 管理员获取待审核帖子
-function adminGetPendingPosts(adminId) {
-    return axios.post(baseURL + '/admin/getPendingPosts', {
-        adminId: adminId
-    }, {headers: {'Authorization': getToken()}});
-}
-
-// 52. 管理员审核通过帖子
-function adminApprovePost(adminId, postId) {
-    return axios.post(baseURL + '/admin/approvePost', {
-        adminId: adminId,
-        postId: postId
-    }, {headers: {'Authorization': getToken()}});
-}
-
-// 53. 管理员拒绝帖子
-function adminRejectPost(adminId, postId) {
-    return axios.post(baseURL + '/admin/rejectPost', {
-        adminId: adminId,
-        postId: postId
-    }, {headers: {'Authorization': getToken()}});
-}
-
-// 54. 管理员永久删除帖子
 function adminDeletePostPermanently(adminId, postId) {
     return axios.post(baseURL + '/admin/deletePostPermanently', {
         adminId: adminId,

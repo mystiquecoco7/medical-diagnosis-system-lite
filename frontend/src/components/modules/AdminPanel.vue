@@ -1,7 +1,7 @@
 <!-- 管理员审核面板 -->
 <script>
-import { getCookie, adminGetUsers, adminBanUser, adminGetPendingPosts, clinicalPost, clinicalGet,
-  adminApprovePost, adminRejectPost, adminDeletePostPermanently, adminGetAllPosts,
+import { getCookie, adminGetUsers, adminBanUser, clinicalPost, clinicalGet,
+  adminDeletePostPermanently, adminGetAllPosts,
   adminGetPendingProfileChanges, adminApproveProfileChange, adminRejectProfileChange,
   adminGetAllForums, adminDeleteForum, adminGetSystemLog,
   getUserAvatar } from "@/api/api";
@@ -19,11 +19,12 @@ export default {
       userList: [],
       userSearchKeyword: "",
       userLoading: false,
-      // 论坛帖子审核
-      pendingPosts: [],
+      // 论坛帖子管理
+      revocationRequests: [],
+      revocationLoading: false,
+      revocationBusy: '',
       allPosts: [],
       postLoading: false,
-      postTabActive: "pending",
       // 论坛管理
       allForums: [],
       forumLoading: false,
@@ -102,19 +103,25 @@ export default {
       this.loadUsers();
     },
     // ===== 帖子审核 =====
-    async loadPendingPosts() {
-      this.postLoading = true;
+    async loadRevocations() {
+      this.revocationLoading = true;
       try {
-        const res = await adminGetPendingPosts(this.adminId);
-        if (res.data.code === 0) {
-          this.pendingPosts = res.data.pendingPosts;
-        } else {
-          errHandle(res.data.msg);
-        }
-      } catch (e) {
-        errHandle("加载待审核帖子失败");
-      }
-      this.postLoading = false;
+        const response = await clinicalGet('admin/patient-link-revocations');
+        this.revocationRequests = response.data.data;
+      } catch (error) {
+        errHandle(error.response?.data?.detail || '加载解除关联申请失败');
+      } finally { this.revocationLoading = false; }
+    },
+    async decideRevocation(row, approved) {
+      if (this.revocationBusy) return;
+      this.revocationBusy = row.revocation_id;
+      try {
+        await clinicalPost('admin/patient-link-revocations/' + encodeURIComponent(row.revocation_id) + '/decision', {approved});
+        successHandle(approved ? '解除关联已批准' : '已驳回解除申请');
+        await this.loadRevocations();
+      } catch (error) {
+        errHandle(error.response?.data?.detail || '审批失败');
+      } finally { this.revocationBusy = ''; }
     },
     async loadAllPosts() {
       this.postLoading = true;
@@ -130,53 +137,17 @@ export default {
       }
       this.postLoading = false;
     },
-    async approvePost(postId) {
-      try {
-        const res = await adminApprovePost(this.adminId, postId);
-        if (res.data.code === 0) {
-          successHandle("帖子已审核通过");
-          this.loadPendingPosts();
-          this.loadAllPosts();
-        } else {
-          errHandle(res.data.msg);
-        }
-      } catch (e) {
-        errHandle("操作失败");
-      }
-    },
-    async rejectPost(postId) {
-      try {
-        const res = await adminRejectPost(this.adminId, postId);
-        if (res.data.code === 0) {
-          successHandle("帖子已拒绝");
-          this.loadPendingPosts();
-          this.loadAllPosts();
-        } else {
-          errHandle(res.data.msg);
-        }
-      } catch (e) {
-        errHandle("操作失败");
-      }
-    },
     async deletePostPermanently(postId) {
       try {
         const res = await adminDeletePostPermanently(this.adminId, postId);
         if (res.data.code === 0) {
           successHandle("帖子已永久删除");
-          this.loadPendingPosts();
           this.loadAllPosts();
         } else {
           errHandle(res.data.msg);
         }
       } catch (e) {
         errHandle("操作失败");
-      }
-    },
-    onPostTabChange() {
-      if (this.postTabActive === "pending") {
-        this.loadPendingPosts();
-      } else {
-        this.loadAllPosts();
       }
     },
     // ===== 个人信息修改审核 =====
@@ -222,7 +193,8 @@ export default {
     },
     onTabChange(tabName) {
       if (tabName === "users") this.loadUsers();
-      else if (tabName === "posts") this.onPostTabChange();
+      else if (tabName === "posts") this.loadAllPosts();
+      else if (tabName === "revocations") this.loadRevocations();
       else if (tabName === "forums") this.loadAllForums();
       else if (tabName === "profile") this.loadPendingProfileChanges();
       else if (tabName === "logs") this.loadSystemLog();
@@ -276,7 +248,7 @@ export default {
       return "未知";
     },
     getReviewStatusText(status) {
-      if (status === "approved") return "已通过";
+      if (status === "approved") return "已发布";
       if (status === "pending") return "待审核";
       if (status === "rejected") return "已拒绝";
       return "未知";
@@ -421,54 +393,32 @@ export default {
           </div>
         </el-tab-pane>
 
-        <!-- ===== 论坛帖子审核 Tab ===== -->
-        <el-tab-pane label="论坛审核" name="posts">
-          <div style="margin-bottom: 1rem;">
-            <el-radio-group v-model="postTabActive" @change="onPostTabChange">
-              <el-radio-button label="pending">待审核帖子</el-radio-button>
-              <el-radio-button label="all">全部帖子</el-radio-button>
-            </el-radio-group>
-            <el-button :icon="Refresh" @click="onPostTabChange" style="margin-left:1rem;">刷新</el-button>
-          </div>
-
-          <!-- 待审核帖子 -->
-          <div v-if="postTabActive === 'pending'" v-loading="postLoading">
-            <div v-if="pendingPosts.length === 0" style="text-align:center;color:#999;padding:2rem;">
-              暂无待审核帖子
-            </div>
-            <div v-for="post in pendingPosts" :key="post.postId" class="AdminPanel-PostItem">
-              <div class="AdminPanel-PostHeader">
-                <span><b>帖子ID:</b> {{ post.postId }}</span>
-                <span><b>论坛:</b> {{ post.forumName }}</span>
-                <span><b>发布者:</b> {{ post.posterName }} ({{ post.postPosterId }})</span>
-                <span><b>时间:</b> {{ formatTime(post.postCreateTime) }}</span>
-              </div>
-              <div class="AdminPanel-PostContent">{{ post.postContent }}</div>
-              <div v-if="post.postImages && post.postImages.length > 0" class="AdminPanel-PostImages">
-                <el-image
-                  v-for="(img, idx) in post.postImages"
-                  :key="idx"
-                  :src="img"
-                  style="width:60px;height:60px;border-radius:4px;margin-right:0.5rem;"
-                  :preview-src-list="post.postImages"
-                  :initial-index="idx"
-                  fit="cover"
-                />
-              </div>
-              <div class="AdminPanel-PostActions">
-                <el-button type="success" size="small" @click="approvePost(post.postId)">审核通过</el-button>
-                <el-button type="danger" size="small" @click="rejectPost(post.postId)">拒绝</el-button>
-                <el-popconfirm title="确定永久删除此帖子？" @confirm="deletePostPermanently(post.postId)">
-                  <template #reference>
-                    <el-button type="danger" size="small" plain>永久删除</el-button>
-                  </template>
+        <el-tab-pane label="解除关联审批" name="revocations">
+          <el-button :icon="Refresh" @click="loadRevocations">刷新</el-button>
+          <el-table :data="revocationRequests" v-loading="revocationLoading" border stripe style="width:100%;margin-top:1rem;" empty-text="暂无待审批申请">
+            <el-table-column prop="doctor_name" label="申请医生" min-width="130" />
+            <el-table-column prop="patient_name" label="患者" min-width="130" />
+            <el-table-column prop="reason" label="解除原因" min-width="230" />
+            <el-table-column label="申请时间" min-width="160">
+              <template #default="{row}">{{ formatTime(row.requested_at) }}</template>
+            </el-table-column>
+            <el-table-column label="操作" width="200">
+              <template #default="{row}">
+                <el-popconfirm title="确认批准解除？" @confirm="decideRevocation(row,true)">
+                  <template #reference><el-button type="success" size="small" :disabled="!!revocationBusy">批准</el-button></template>
                 </el-popconfirm>
-              </div>
-            </div>
-          </div>
+                <el-button type="danger" size="small" :disabled="!!revocationBusy" @click="decideRevocation(row,false)">驳回</el-button>
+              </template>
+            </el-table-column>
+          </el-table>
+        </el-tab-pane>
 
+        <el-tab-pane label="帖子管理" name="posts">
+          <div style="margin-bottom: 1rem;">
+            <el-button :icon="Refresh" @click="loadAllPosts">刷新</el-button>
+          </div>
           <!-- 全部帖子 -->
-          <div v-if="postTabActive === 'all'" v-loading="postLoading">
+          <div v-loading="postLoading">
             <el-table :data="allPosts" border stripe style="width:100%;" max-height="55vh">
               <el-table-column prop="postId" label="帖子ID" width="80" />
               <el-table-column prop="forumName" label="所属论坛" width="120" />
@@ -479,7 +429,7 @@ export default {
                 </template>
               </el-table-column>
               <el-table-column prop="postPraiseNumber" label="点赞数" width="80" />
-              <el-table-column label="审核状态" width="100">
+              <el-table-column label="发布状态" width="100">
                 <template #default="scope">
                   <el-tag :type="getReviewStatusColor(scope.row.reviewStatus)">
                     {{ getReviewStatusText(scope.row.reviewStatus) }}
@@ -488,16 +438,6 @@ export default {
               </el-table-column>
               <el-table-column label="操作" width="150">
                 <template #default="scope">
-                  <el-button
-                    v-if="scope.row.reviewStatus === 'pending'"
-                    type="success" size="small"
-                    @click="approvePost(scope.row.postId)"
-                  >通过</el-button>
-                  <el-button
-                    v-if="scope.row.reviewStatus === 'pending'"
-                    type="danger" size="small"
-                    @click="rejectPost(scope.row.postId)"
-                  >拒绝</el-button>
                   <el-popconfirm title="确定永久删除？" @confirm="deletePostPermanently(scope.row.postId)">
                     <template #reference>
                       <el-button type="danger" size="small" plain>删除</el-button>

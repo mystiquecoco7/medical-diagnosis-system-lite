@@ -144,6 +144,10 @@ def init_db():
         )
     ''')
 
+    # Existing pending posts become visible under direct publishing.
+    # Rejected posts remain under their previous moderation outcome.
+    cursor.execute("UPDATE forum_posts SET review_status='approved' WHERE review_status='pending'")
+
     # 个人信息修改审核表
     cursor.execute('''
         CREATE TABLE IF NOT EXISTS profile_change_requests (
@@ -200,6 +204,12 @@ def init_db():
     for column in ("draft_content", "analysis_details"):
         if column not in report_columns:
             cursor.execute(f"ALTER TABLE diagnosis_reports ADD COLUMN {column} TEXT")
+    if "assigned_patient_id" not in report_columns:
+        cursor.execute("ALTER TABLE diagnosis_reports ADD COLUMN assigned_patient_id TEXT")
+        cursor.execute("""UPDATE diagnosis_reports SET assigned_patient_id=json_extract(
+            CASE WHEN json_valid(analysis_details) THEN analysis_details ELSE '{}' END, '$.assigned_patient_id')
+            WHERE analysis_details IS NOT NULL""")
+    cursor.execute("CREATE INDEX IF NOT EXISTS diagnosis_reports_patient_history ON diagnosis_reports(user_id,assigned_patient_id,created_at DESC)")
     cursor.execute("""
         CREATE INDEX IF NOT EXISTS diagnosis_reports_history
         ON diagnosis_reports (user_id, created_at DESC, report_id DESC)
@@ -291,6 +301,15 @@ def init_db():
         )
     """)
     cursor.execute("""
+        CREATE TABLE IF NOT EXISTS patient_link_revocations (
+            revocation_id TEXT PRIMARY KEY, link_id TEXT NOT NULL,
+            reason TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'pending',
+            requested_at INTEGER NOT NULL, decided_at INTEGER, decided_by TEXT
+        )
+    """)
+    cursor.execute("""CREATE UNIQUE INDEX IF NOT EXISTS pending_patient_link_revocation
+        ON patient_link_revocations(link_id) WHERE state='pending'""")
+    cursor.execute("""
         CREATE TABLE IF NOT EXISTS diagnosis_publications (
             report_id TEXT NOT NULL, version INTEGER NOT NULL, patient_id TEXT NOT NULL,
             doctor_id TEXT NOT NULL, conclusion TEXT NOT NULL, advice TEXT NOT NULL,
@@ -299,6 +318,17 @@ def init_db():
         )
     """)
     cursor.execute("CREATE INDEX IF NOT EXISTS published_patient_history ON diagnosis_publications(patient_id, published_at)")
+    publication_columns = {row[1] for row in cursor.execute("PRAGMA table_info(diagnosis_publications)")}
+    if "guideline_sources" not in publication_columns:
+        cursor.execute("ALTER TABLE diagnosis_publications ADD COLUMN guideline_sources TEXT NOT NULL DEFAULT '[]'")
+    if "patient_explanation" not in publication_columns:
+        cursor.execute("ALTER TABLE diagnosis_publications ADD COLUMN patient_explanation TEXT NOT NULL DEFAULT '{}'")
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS diagnosis_care_drafts (
+            report_id TEXT PRIMARY KEY REFERENCES diagnosis_reports(report_id) ON DELETE CASCADE,
+            report_version INTEGER NOT NULL, conclusion TEXT NOT NULL
+        )
+    """)
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS clinical_audit (
             event_id INTEGER PRIMARY KEY AUTOINCREMENT, actor_id TEXT NOT NULL,

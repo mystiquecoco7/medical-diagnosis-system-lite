@@ -57,7 +57,7 @@ async function save() {
     complete.value = true;
     if (route.query?.from === 'personal') router.push({name:'PersonalPage'});
     else if (isAdmin.value) router.push({name:'AdminPanel'});
-    else if (!pending.value) router.push({name: 'ClinicalWorkspace'});
+    else if (!pending.value) router.push({name: isPatient.value ? 'PatientChecks' : 'PatientManagement'});
   } catch (err) { error.value = err.response?.data?.detail || '资料保存失败，请重试。'; }
   finally { saving.value = false; }
 }
@@ -75,7 +75,7 @@ onMounted(load);
       <p v-if="loading" role="status">正在加载资料…</p>
       <p v-if="error" class="error" role="alert">{{ error }}</p>
       <button v-if="!loading && !role" type="button" class="secondary" @click="load">重新加载</button>
-      <p v-if="pending && complete" class="status" role="status">资料已提交，等待管理员核验。审核通过后重新登录即可进入检查工作台。</p>
+      <p v-if="pending && complete" class="status" role="status">资料已提交，等待管理员核验。审核通过后重新登录即可进入患者管理。</p>
       <p v-if="verified" class="status">资质已通过审核。普通资料仍可修改，执业资质的变更请联系管理员。</p>
       <form v-if="!loading && role" @submit.prevent="save">
         <fieldset :disabled="saving" class="account-fields">
@@ -123,9 +123,9 @@ onMounted(load);
           </div>
         </details>
         <div class="actions">
-          <button type="submit" class="primary" :disabled="saving">{{ saving ? '保存中…' : pending ? (complete ? '更新资质资料' : '提交审核资料') : route.query?.from === 'personal' ? '保存并返回个人主页' : isAdmin ? '保存资料' : '保存并进入工作台' }}</button>
+          <button type="submit" class="primary" :disabled="saving">{{ saving ? '保存中…' : pending ? (complete ? '更新资质资料' : '提交审核资料') : '保存' }}</button>
           <button v-if="pending && complete" type="button" class="secondary" @click="router.push({name: 'PersonalPage'})">返回个人主页</button>
-          <button v-if="verified" type="button" class="secondary" @click="router.push({name:'ClinicalWorkspace'})">进入工作台</button>
+          <button v-if="verified" type="button" class="secondary" @click="router.push({name:'PatientManagement'})">返回患者管理</button>
         </div>
       </form>
     </section>
@@ -133,23 +133,23 @@ onMounted(load);
 </template>
 
 <style scoped>
-.account-setup { flex: 1; min-width: 0; overflow: auto; padding: clamp(1rem, 4vw, 3rem); background: #f0f5f9; color: #243349; }
-.setup-card { max-width: 680px; margin: 0 auto; background:#fff; border: 1px solid #dce5ed; box-shadow: 0 12px 32px #1b3d5c12; border-radius: 18px; padding: clamp(1.25rem, 4vw, 2.4rem); }
-.role-label { color: #166d91; font-size:.9rem; font-weight: 700; }
+.account-setup { flex: 1; min-width: 0; overflow: auto; padding: clamp(1rem, 4vw, 3rem); background:var(--mm-background,#f0f5f9); color:var(--mm-ink,#243349); }
+.setup-card { max-width: 680px; margin: 0 auto; background:#fff; border:1px solid var(--mm-border,#dce5ed); box-shadow:0 8px 24px #1b3d5c0f; border-radius:var(--mm-radius,12px); padding:clamp(1.25rem, 4vw, 2.4rem); }
+.role-label { color:var(--mm-accent,#166d91); font-size:.9rem; font-weight:700; }
 h1 { font-size: 1.7rem; margin: .5rem 0; } header p { color:#53677b; line-height:1.6; margin:0 0 1.4rem; }
 fieldset { margin: 0 0 1.5rem; padding: 0; border: 0; min-width: 0; display: grid; gap: 1.15rem; }
-fieldset h2 { font-size:1.1rem; margin:.25rem 0 0; color:#166d91; border-bottom:1px solid #dce5ed; padding-bottom:.4rem; }
-.privacy-settings { border:1px solid #dce5ed; border-radius:8px; padding:.8rem; }
+fieldset h2 { font-size:1.1rem; margin:.25rem 0 0; color:var(--mm-accent,#166d91); border-bottom:1px solid var(--mm-border,#dce5ed); padding-bottom:.4rem; }
+.privacy-settings { border:1px solid var(--mm-border,#dce5ed); border-radius:8px; padding:.8rem; }
 .privacy-settings summary { cursor:pointer; font-weight:600; }.privacy-settings p { color:#53677b; font-size:.85rem; }
 .privacy-options { display:flex; flex-wrap:wrap; gap:.8rem; }.privacy-options label { display:flex; align-items:center; gap:.3rem; }.privacy-options input {width:auto;}
 label { display: grid; gap: .4rem; font-weight: 600; font-size: .95rem; }
 small { font-weight:400; color:#65788c; }
 input, select, textarea { box-sizing: border-box; width:100%; padding: .75rem .85rem; font:inherit; font-weight:400; border:1px solid #becdd9; border-radius:7px; background:#fff; color:#243349; }
-input:focus, select:focus, textarea:focus { outline:2px solid #8bc8e2; border-color:#166d91; }
+input:focus, select:focus, textarea:focus { outline:2px solid var(--mm-accent,#166d91); border-color:var(--mm-accent,#166d91); }
 textarea { resize: vertical; } .two-fields { display:grid; grid-template-columns:1fr 1fr; gap:1rem; }
 .actions { display:flex; gap:.75rem; flex-wrap:wrap; margin-top:1.5rem; }
 button { padding:.75rem 1.2rem; border-radius:7px; cursor:pointer; font:inherit; font-weight:600; }
-.primary { color:#fff; border:1px solid #166d91; background:#166d91; } .secondary { color:#166d91; border:1px solid #b5c7d7; background:white; }
+.primary { color:#fff; border:1px solid var(--mm-accent,#166d91); background:var(--mm-accent,#166d91); } .secondary { color:var(--mm-accent,#166d91); border:1px solid var(--mm-border,#b5c7d7); background:white; }
 button:disabled { opacity:.55; cursor:default; } .status, .error { padding:.75rem; border-radius:7px; line-height:1.5; }
 .status { color:#166044; background:#eaf6ef; } .error { color:#9d2424; background:#fff0f0; }
 @media(max-width:650px){.two-fields {grid-template-columns:1fr;} .account-setup {padding:.7rem;} }

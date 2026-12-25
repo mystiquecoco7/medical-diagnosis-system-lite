@@ -8,6 +8,7 @@ from PIL import Image
 import numpy as np
 import cv2
 from utils.logger import medical_log
+from modules.diagnosis_engine.regional_fusion import resnet_grid
 
 
 class ChestPneumoniaClassifier:
@@ -59,6 +60,11 @@ class ChestPneumoniaClassifier:
 
     def predict_pneumonia_score(self, preprocessed_img_array) -> float:
         """输入预处理后的 numpy 数组，返回肺炎的概率百分比"""
+        score, _ = self.predict_with_grid(preprocessed_img_array)
+        return score
+
+    def predict_with_grid(self, preprocessed_img_array):
+        """Return a binary reference score and the spatial features from the same pass."""
         if not self.is_ready:
             raise RuntimeError("模型未加载，请确保 models/pneumonia_resnet18.pth 存在且有效")
             
@@ -68,12 +74,13 @@ class ChestPneumoniaClassifier:
             tensor_img = self.transform(pil_img).unsqueeze(0).to(self.device)
             
             with torch.no_grad():
-                outputs = self.model(tensor_img)
+                grid = resnet_grid(self.model, tensor_img)
+                outputs = self.model.fc(self.model.avgpool(grid).flatten(1))
                 pneumonia_prob = torch.softmax(outputs, dim=1)[0, 1].item()
 
             real_score = round(pneumonia_prob * 100.0, 2)
             medical_log(f"[PyTorch真实推理] 核心模型计算肺炎概率: {real_score}%", "info")
-            return real_score
+            return real_score, grid
             
         except Exception as e:
             medical_log(f"❌ PyTorch 核心推理发生异常: {e}", "error")

@@ -23,9 +23,31 @@ const router = createRouter({
         },
         {
           path: 'ClinicalWorkspace',
-          name: 'ClinicalWorkspace',
-          component: () => import('@/components/modules/ClinicalWorkspace.vue'),
-          meta: { title: '检查工作台 - MMADS', roles: ['doctor', 'patient'] }
+          redirect: () => ({ name: sessionStorage.getItem('role') === 'patient' ? 'PatientChecks' : 'PatientManagement' })
+        },
+        {
+          path: 'PatientManagement',
+          name: 'PatientManagement',
+          component: () => import('@/components/modules/PatientManagement.vue'),
+          meta: { title: '患者管理 - MMADS', roles: ['doctor'] }
+        },
+        {
+          path: 'PatientChecks',
+          name: 'PatientChecks',
+          component: () => import('@/components/modules/PatientChecks.vue'),
+          meta: { title: '我的检查 - MMADS', roles: ['patient'] }
+        },
+        {
+          path: 'PatientHistory',
+          name: 'PatientHistory',
+          component: () => import('@/components/modules/PatientHistory.vue'),
+          meta: { title: '历次病历查询 - MMADS', roles: ['patient'] }
+        },
+        {
+          path: 'PatientAssistant',
+          name: 'PatientAssistant',
+          component: () => import('@/components/modules/PatientAssistant.vue'),
+          meta: { title: '患者 AI 助手 - MMADS', roles: ['patient'] }
         },
         {
           path: 'MultimodalDiagnosis',
@@ -56,7 +78,8 @@ const router = createRouter({
           path: 'Forum',
           name: 'Forum',
           meta: {
-            title: '专属医学与诊疗论坛平台 - 智能多模态辅助诊疗系统'
+            title: '专属医学与诊疗论坛平台 - 智能多模态辅助诊疗系统',
+            roles: ['doctor', 'patient', 'admin']
           },
           component: () => import('@/components/modules/Forum.vue'),
         },
@@ -65,7 +88,7 @@ const router = createRouter({
           name: 'MedicalRecordOverview',
           meta: {
             title: '病历概览 - 智能多模态辅助诊疗系统',
-            roles: ['doctor', 'patient']
+            roles: ['doctor']
           },
           component: () => import('@/components/modules/MedicalRecordOverview.vue'),
         },
@@ -82,7 +105,8 @@ const router = createRouter({
           path: 'ForumInner',
           name: 'ForumInner',
           meta: {
-            title: '专属医学与诊疗论坛平台 - 智能多模态辅助诊疗系统'
+            title: '专属医学与诊疗论坛平台 - 智能多模态辅助诊疗系统',
+            roles: ['doctor', 'patient', 'admin']
           },
           component: () => import('@/components/modules/ForumInner.vue'),
         },
@@ -164,7 +188,9 @@ router.beforeEach((to, from, next) => {
   }
   const role = sessionStorage.getItem('role');
   if (to.meta.roles && !to.meta.roles.includes(role)) {
-    return next({ name: role === 'admin' ? 'AdminPanel' : role === 'patient' ? 'ClinicalWorkspace' : 'PersonalPage' });
+    const destination = to.name === 'MedicalRecordOverview' && role === 'patient' ? 'PatientHistory'
+      : ({admin:'AdminPanel', patient:'PatientChecks', doctor:'PatientManagement'}[role] || 'PersonalPage');
+    return next({ name: destination });
   }
   if (to.meta.title) {
     document.title = to.meta.title

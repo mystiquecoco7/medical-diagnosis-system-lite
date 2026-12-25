@@ -51,7 +51,7 @@ export default
                   setCookie('role', role);
                   this.isLoginWaiting=false;
                   successHandle('登录成功！');
-                  const destination = res.data.data.needsProfile ? 'AccountSetup' : ({admin: 'AdminPanel', patient: 'ClinicalWorkspace', doctor: 'ClinicalWorkspace', doctor_pending: 'AccountSetup'}[role] || 'PersonalPage');
+                  const destination = res.data.data.needsProfile ? 'AccountSetup' : ({admin: 'AdminPanel', patient: 'PatientChecks', doctor: 'PatientManagement', doctor_pending: 'AccountSetup'}[role] || 'PersonalPage');
                   this.$router.replace({name: destination});
                 }
                 else

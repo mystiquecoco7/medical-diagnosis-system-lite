@@ -13,7 +13,7 @@ describe('role-specific onboarding', () => {
     clinicalPost.mockResolvedValue({data:{code:0}});
   });
 
-  it('saves patient details before entering the workspace', async () => {
+  it('saves patient details before opening their checks', async () => {
     clinicalGet.mockResolvedValue({data:{role:'patient', complete:false, data:{full_name:'', sex:'', age:''}, account:{username:'patient-login',contact:'qa@example.test'}}});
     const view = mount(AccountSetup);
     await flushPromises();
@@ -26,7 +26,7 @@ describe('role-specific onboarding', () => {
     await view.get('form').trigger('submit');
     await flushPromises();
     expect(clinicalPost).toHaveBeenCalledWith('profile', expect.objectContaining({full_name:'演示患者', sex:'女', age:'45 岁', history:'', account:expect.objectContaining({contact:'qa@example.test'})}));
-    expect(push).toHaveBeenCalledWith({name:'ClinicalWorkspace'});
+    expect(push).toHaveBeenCalledWith({name:'PatientChecks'});
   });
 
   it('submits credentials and stays in pending review', async () => {
@@ -51,6 +51,6 @@ describe('role-specific onboarding', () => {
     await view.get('form').trigger('submit');
     await flushPromises();
     expect(clinicalPost).toHaveBeenCalledWith('account-profile', expect.objectContaining({contact:'new@example.test'}));
-    expect(push).toHaveBeenCalledWith({name:'ClinicalWorkspace'});
+    expect(push).toHaveBeenCalledWith({name:'PatientManagement'});
   });
 });

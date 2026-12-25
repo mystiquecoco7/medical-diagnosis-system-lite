@@ -41,6 +41,14 @@ Thumbs.db
 .vscode/
 *.log
 
+# 本地回归测试临时目录
+diagnosis-test-*/
+clinical-smoke-*/
+model-smoke-*/
+
 # 模型权重由外部获取，不入库（见 models/README.md）
 models/*.pt
 models/*.pth
+
+# 本地实验素材（llama.cpp 二进制、GGUF 模型、DICOM 样本与跑批产物）
+test/

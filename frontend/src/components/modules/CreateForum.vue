@@ -36,18 +36,7 @@ export default
               errHandle('未能成功获取用户信息：' + res.data.msg);return;  
             }
             
-            const rawUserType = res.data.userInfo.userType;
-            var userType = null;
-            const userTypeNum = parseInt(rawUserType);
-            if (!isNaN(userTypeNum)) {
-              switch (userTypeNum) {
-                case 0: userType = "患者"; break;
-                case 1: userType = "医师"; break;
-                case 2: userType = "其他"; break;
-              }
-            } else if (typeof rawUserType === 'string' && rawUserType.includes('管理')) {
-              userType = "管理员";
-            }
+            const userType = {doctor: "医师", patient: "患者", admin: "管理员"}[res.data.userInfo.role];
             if(userType!="医师" && userType!="管理员" && this.cf_forumPermission=="1"){
               errHandle('对不起，您不是医师，无法创建仅医师可参与的论坛。');return;
             }
@@ -63,7 +52,7 @@ export default
                 errHandle('未能成功创建论坛：' + res.data.msg);return; 
               }
             }).catch(res=>{
-              errHandle('未能成功创建论坛：'+res);return;
+              errHandle('未能成功创建论坛：' + (res.response?.data?.detail || res.message));return;
             });
           });
         },
